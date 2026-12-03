@@ -1,0 +1,3020 @@
+<!DOCTYPE html>
+<!-- ... existing code ... -->
+                        <div>
+                            <div class="flex justify-between text-slate-300 mb-1">
+                                <span>Brake Delay to Full Pressure</span>
+                                <span id="val-brake-delay" class="text-sky-400 font-display font-bold">0.10 s</span>
+                            </div>
+                            <input type="range" id="ctrl-brake-delay" min="0.00" max="1.20" step="0.05" value="0.10">
+                        </div>
+<!-- ... existing code ... -->
+    const ControlSettings = {
+        steerSpeed: 1.45,
+        steerReturnSpeed: 2.25,
+        throttleDelay: 0.30,
+        brakeDelay: 0.10,
+        binds: { ...DEFAULT_KEYBINDS }
+    };
+<!-- ... existing code ... -->
+    // =========================================================================
+    // 5. THREE.JS SCENE, RENDERER, HYPER-REALISTIC PBR ENV & PARTICLE FX
+    // =========================================================================
+    const canvas = document.getElementById('game-canvas');
+    let renderer;
+    try {
+        renderer = new THREE.WebGLRenderer({ canvas, antialias: true, powerPreference: 'high-performance' });
+    } catch (e) {
+        renderer = new THREE.WebGLRenderer({ canvas, antialias: false });
+    }
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    const initW = Math.max(1, canvas.clientWidth || window.innerWidth || 1280);
+    const initH = Math.max(1, canvas.clientHeight || window.innerHeight || 720);
+    renderer.setSize(initW, initH, false);
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.14;
+    renderer.physicallyCorrectLights = false;
+
+    let webglContextLost = false;
+    canvas.addEventListener('webglcontextlost', e => {
+        e.preventDefault();
+        webglContextLost = true;
+        showPrompt('Graphics context interrupted — restoring 3D view...', true);
+    }, false);
+    canvas.addEventListener('webglcontextrestored', () => {
+        webglContextLost = false;
+        hidePrompt();
+        showPrompt('3D Graphics Restored');
+    }, false);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color('#6db3f2');
+    scene.fog = new THREE.FogExp2('#8ec5f8', 0.00115);
+
+    const camera = new THREE.PerspectiveCamera(62, initW / initH, 0.15, 1400);
+    camera.position.set(0, 4, -8);
+
+    // Procedural PBR Textures & Sky-Horizon Reflection Environment Map (Hyper-Realistic Gloss/Clearcoat!)
+    const ProceduralPBR = {
+        textures: {},
+        createEnvMap() {
+            try {
+                const pmrem = new THREE.PMREMGenerator(renderer);
+                pmrem.compileEquirectangularShader();
+                const envCanvas = document.createElement('canvas');
+                envCanvas.width = 512;
+                envCanvas.height = 256;
+                const ctx = envCanvas.getContext('2d');
+
+                // Realistic zenith -> horizon -> ground bounce gradient
+                const grad = ctx.createLinearGradient(0, 0, 0, 256);
+                grad.addColorStop(0.0, '#1e4fa3');
+                grad.addColorStop(0.28, '#60a5fa');
+                grad.addColorStop(0.47, '#dbeafe');
+                grad.addColorStop(0.50, '#f8fafc');
+                grad.addColorStop(0.53, '#334155');
+                grad.addColorStop(0.75, '#1e293b');
+                grad.addColorStop(1.0, '#0f172a');
+                ctx.fillStyle = grad;
+                ctx.fillRect(0, 0, 512, 256);
+
+                // Soft solar specular hotspot & cloud bands for realistic paint reflections
+                const sunGrad = ctx.createRadialGradient(360, 74, 4, 360, 74, 72);
+                sunGrad.addColorStop(0, 'rgba(255, 253, 232, 1.0)');
+                sunGrad.addColorStop(0.25, 'rgba(254, 243, 199, 0.72)');
+                sunGrad.addColorStop(1, 'rgba(255, 255, 255, 0.0)');
+                ctx.fillStyle = sunGrad;
+                ctx.fillRect(280, 0, 160, 150);
+
+                ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+                for (let i = 0; i < 16; i++) {
+                    ctx.beginPath();
+                    ctx.ellipse((i * 37) % 512, 65 + (i % 4) * 14, 38 + (i % 3) * 18, 6 + (i % 2) * 4, 0, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                // Subtle skyline reflection band right on the horizon
+                ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+                for (let b = 0; b < 512; b += 14) {
+                    const bh = 6 + ((b * 13) % 18);
+                    ctx.fillRect(b, 128 - bh, 11, bh);
+                }
+
+                const eqTex = new THREE.CanvasTexture(envCanvas);
+                eqTex.mapping = THREE.EquirectangularReflectionMapping;
+                eqTex.encoding = THREE.sRGBEncoding;
+                const envRT = pmrem.fromEquirectangular(eqTex);
+                scene.environment = envRT.texture;
+                eqTex.dispose();
+                pmrem.dispose();
+            } catch (e) {
+                console.warn('PMREM env fallback:', e);
+            }
+        },
+        getAsphalt() {
+            if (this.textures.asphalt) return this.textures.asphalt;
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 256;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#1f2735';
+            ctx.fillRect(0, 0, 256, 256);
+            for (let i = 0; i < 9500; i++) {
+                const x = (i * 73) % 256;
+                const y = ((i * 197) ^ (i * 13)) % 256;
+                const v = 22 + (i % 32);
+                ctx.fillStyle = `rgb(${v},${v + 5},${v + 12})`;
+                ctx.fillRect(x, y, 2, 2);
+            }
+            // Subtle tire wear sheen bands
+            ctx.fillStyle = 'rgba(12, 16, 24, 0.16)';
+            ctx.fillRect(36, 0, 42, 256);
+            ctx.fillRect(178, 0, 42, 256);
+            const tex = new THREE.CanvasTexture(c);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(2, 40);
+            this.textures.asphalt = tex;
+            return tex;
+        },
+        getConcrete() {
+            if (this.textures.concrete) return this.textures.concrete;
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 256;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#738296';
+            ctx.fillRect(0, 0, 256, 256);
+            for (let i = 0; i < 5000; i++) {
+                const x = (i * 89) % 256;
+                const y = (i * 151) % 256;
+                const v = 102 + (i % 30);
+                ctx.fillStyle = `rgb(${v},${v + 8},${v + 16})`;
+                ctx.fillRect(x, y, 2, 2);
+            }
+            ctx.strokeStyle = 'rgba(30, 41, 59, 0.25)';
+            ctx.lineWidth = 2;
+            for (let g = 0; g < 256; g += 64) {
+                ctx.beginPath(); ctx.moveTo(g, 0); ctx.lineTo(g, 256); ctx.stroke();
+                ctx.beginPath(); ctx.moveTo(0, g); ctx.lineTo(256, g); ctx.stroke();
+            }
+            const tex = new THREE.CanvasTexture(c);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(4, 4);
+            this.textures.concrete = tex;
+            return tex;
+        },
+        getGrass() {
+            if (this.textures.grass) return this.textures.grass;
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 256;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#1f6f3b';
+            ctx.fillRect(0, 0, 256, 256);
+            for (let i = 0; i < 8000; i++) {
+                const x = (i * 61) % 256;
+                const y = (i * 137) % 256;
+                const g = 86 + (i % 52);
+                ctx.fillStyle = `rgb(${22 + (i % 18)},${g},${36 + (i % 18)})`;
+                ctx.fillRect(x, y, 2, 3);
+            }
+            const tex = new THREE.CanvasTexture(c);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            tex.repeat.set(16, 16);
+            this.textures.grass = tex;
+            return tex;
+        },
+        getTeakWood() {
+            if (this.textures.teak) return this.textures.teak;
+            const c = document.createElement('canvas');
+            c.width = 128; c.height = 128;
+            const ctx = c.getContext('2d');
+            ctx.fillStyle = '#7c4a21';
+            ctx.fillRect(0, 0, 128, 128);
+            for (let x = 0; x < 128; x += 16) {
+                ctx.fillStyle = (x % 32 === 0) ? '#8d5524' : '#6f411b';
+                ctx.fillRect(x, 0, 14, 128);
+                ctx.fillStyle = '#1e1b18';
+                ctx.fillRect(x + 14, 0, 2, 128);
+            }
+            const tex = new THREE.CanvasTexture(c);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            this.textures.teak = tex;
+            return tex;
+        },
+        getSpeedbumpTex() {
+            if (this.textures.bump) return this.textures.bump;
+            const c = document.createElement('canvas');
+            c.width = 256; c.height = 64;
+            const ctx = c.getContext('2d');
+            for (let x = 0; x < 256; x += 32) {
+                ctx.fillStyle = (x / 32) % 2 === 0 ? '#facc15' : '#111827';
+                ctx.fillRect(x, 0, 32, 64);
+            }
+            const tex = new THREE.CanvasTexture(c);
+            tex.wrapS = THREE.RepeatWrapping;
+            tex.wrapT = THREE.RepeatWrapping;
+            return tex;
+        }
+    };
+    ProceduralPBR.createEnvMap();
+
+    const hemiLight = new THREE.HemisphereLight('#e0f2fe', '#334155', 0.92);
+    scene.add(hemiLight);
+
+    const sunLight = new THREE.DirectionalLight('#fffbeb', 1.75);
+    sunLight.position.set(140, 220, 120);
+    sunLight.castShadow = true;
+    sunLight.shadow.mapSize.width = 2048;
+    sunLight.shadow.mapSize.height = 2048;
+    sunLight.shadow.camera.near = 10;
+    sunLight.shadow.camera.far = 520;
+    const dShadow = 135;
+    sunLight.shadow.camera.left = -dShadow;
+    sunLight.shadow.camera.right = dShadow;
+    sunLight.shadow.camera.top = dShadow;
+    sunLight.shadow.camera.bottom = -dShadow;
+    sunLight.shadow.bias = -0.0005;
+    scene.add(sunLight);
+    scene.add(sunLight.target);
+<!-- ... existing code ... -->
+    // =========================================================================
+    // 6. OPEN-WORLD METROPOLIS, ELEVATION, FLYOVERS, HILLS, CURVED SUBURBS,
+    //    PERIMETER RING HIGHWAY, PARKING GARAGES & OPEN-AIR CAR PARKS
+    // =========================================================================
+    const ROAD_COORDS = [-360, -240, -120, 0, 120, 240, 360];
+    const ROAD_WIDTH = 20;
+    const WORLD_HALF = 505;
+    const HIGHWAY_COORD = 445;
+    const worldColliders = [];
+    const trafficLights = [];
+    const streetLampLights = [];
+    const curvedRoadPolylines = [];
+    const parkingZonesMeta = [];
+
+    const POI_LIST = [
+        { name: 'Civic Plaza Roundabout', x: 0, z: 0, zone: 'Civic Plaza', color: '#38bdf8' },
+        { name: 'APEX Tuning HQ', x: 46, z: -46, zone: 'Downtown Metropolis', color: '#f43f5e' },
+        { name: 'Downtown Multi-Storey Garage', x: 60, z: 60, zone: 'Downtown Garage', color: '#38bdf8' },
+        { name: 'Eastside Parking Garage', x: 180, z: -60, zone: 'Eastside Deck', color: '#38bdf8' },
+        { name: 'Central Park', x: -60, z: 60, zone: 'Central Park District', color: '#10b981' },
+        { name: 'Central Park Car Park', x: -60, z: 180, zone: 'Park South Lot', color: '#22d3ee' },
+        { name: 'North Skyway Flyover', x: 0, z: -120, zone: 'North Skyway', color: '#f59e0b' },
+        { name: 'East Skyway Flyover', x: 120, z: 0, zone: 'East Skyway', color: '#f59e0b' },
+        { name: 'Metro Supermarket & Lot', x: -180, z: -60, zone: 'Westside Retail', color: '#a855f7' },
+        { name: 'St. Jude Hospital', x: 180, z: 60, zone: 'Medical Quarter', color: '#ef4444' },
+        { name: 'Harbor Open Car Park', x: -180, z: 180, zone: 'Harbor Lots', color: '#22d3ee' },
+        { name: 'Sunset Hills Suburbs', x: 300, z: -300, zone: 'Sunset Hills', color: '#fb923c' },
+        { name: 'Hillcrest Curved Estates', x: -300, z: -300, zone: 'Hillcrest Estates', color: '#fb923c' },
+        { name: 'Coastal Ridge Suburbs', x: 300, z: 300, zone: 'Coastal Ridge', color: '#34d399' },
+        { name: 'Perimeter Ring Highway', x: 445, z: 0, zone: 'Beltway Expressway', color: '#facc15' }
+    ];
+
+    // Unified 3D Elevation & Multi-Level Surface System (Hills, Speedbumps, Flyovers & Parking Garages)
+    const WorldElevation = {
+        hills: [
+            { x: 300, z: -300, radius: 52, height: 8.4 },
+            { x: -300, z: -300, radius: 50, height: 7.6 },
+            { x: 300, z: 300, radius: 52, height: 8.8 },
+            { x: -300, z: 300, radius: 46, height: 5.5 }
+        ],
+        speedbumps: [
+            { x: 0, z: 62, dir: 'NS', halfW: 9.6, halfL: 1.45, height: 0.16 },
+            { x: -60, z: 120, dir: 'EW', halfW: 1.45, halfL: 9.6, height: 0.16 },
+            { x: 120, z: 58, dir: 'NS', halfW: 9.6, halfL: 1.45, height: 0.16 },
+            { x: -120, z: -60, dir: 'NS', halfW: 9.6, halfL: 1.45, height: 0.16 },
+            { x: 60, z: 120, dir: 'EW', halfW: 1.45, halfL: 9.6, height: 0.16 }
+        ],
+        // Elevated Express Flyovers (with smooth ramps and full drive-under clearance!)
+        flyovers: [
+            { axis: 'EW', centerX: 0, centerZ: -120, halfSpan: 76, flatHalf: 28, halfW: 7.2, height: 6.4 },
+            { axis: 'NS', centerX: 120, centerZ: 0, halfSpan: 76, flatHalf: 28, halfW: 7.2, height: 6.4 }
+        ],
+        // Multi-Level Parking Garages (Ground 0m -> Ramp -> Level 1 4.2m -> Ramp -> Roof 8.4m)
+        garages: [
+            { cx: 60, cz: 60, halfW: 26, halfD: 30, floorH: 4.2, levels: 3 },
+            { cx: 180, cz: -60, halfW: 26, halfD: 30, floorH: 4.2, levels: 3 }
+        ],
+
+        getTerrainHeight(x, z) {
+            let h = 0;
+            for (let i = 0; i < this.hills.length; i++) {
+                const hl = this.hills[i];
+                const d = Math.hypot(x - hl.x, z - hl.z);
+                if (d < hl.radius) {
+                    const t = 1 - d / hl.radius;
+                    h += hl.height * (0.5 - 0.5 * Math.cos(t * Math.PI));
+                }
+            }
+            return h;
+        },
+
+        evalFlyoverHeight(fo, x, z) {
+            const along = fo.axis === 'EW' ? Math.abs(x - fo.centerX) : Math.abs(z - fo.centerZ);
+            const across = fo.axis === 'EW' ? Math.abs(z - fo.centerZ) : Math.abs(x - fo.centerX);
+            if (across > fo.halfW || along > fo.halfSpan) return null;
+            if (along <= fo.flatHalf) return fo.height;
+            const rampT = 1 - (along - fo.flatHalf) / (fo.halfSpan - fo.flatHalf);
+            // Smooth S-curve ramp
+            return fo.height * (rampT * rampT * (3 - 2 * rampT));
+        },
+
+        evalGarageHeight(g, x, z, prevY) {
+            const lx = x - g.cx;
+            const lz = z - g.cz;
+            if (Math.abs(lx) > g.halfW || Math.abs(lz) > g.halfD) return null;
+
+            // Ramp 1 (East lane: lx in [15..24], lz from -16 to +16 rises 0 -> 4.2m)
+            const inRamp1 = (lx >= 14.5 && lx <= 24.8 && lz >= -17 && lz <= 17);
+            if (inRamp1 && prevY < g.floorH * 1.45) {
+                const t = Math.max(0, Math.min(1, (lz + 16) / 32));
+                return t * g.floorH;
+            }
+            // Ramp 2 (West lane: lx in [-24.8..-14.5], lz from +16 to -16 rises 4.2m -> 8.4m)
+            const inRamp2 = (lx <= -14.5 && lx >= -24.8 && lz >= -17 && lz <= 17);
+            if (inRamp2 && prevY >= g.floorH * 0.55) {
+                const t = Math.max(0, Math.min(1, (16 - lz) / 32));
+                return g.floorH + t * g.floorH;
+            }
+            // Snap cleanly to the nearest elevated deck slab based on prevY
+            if (prevY >= g.floorH * 1.55) return g.floorH * 2;
+            if (prevY >= g.floorH * 0.55) return g.floorH;
+            return 0.05;
+        },
+
+        getGroundHeight(x, z, prevY = 0) {
+            let y = this.getTerrainHeight(x, z);
+            let onBump = false;
+            let onElevated = false;
+
+            // Speedbumps
+            for (let i = 0; i < this.speedbumps.length; i++) {
+                const sb = this.speedbumps[i];
+                const dx = Math.abs(x - sb.x);
+                const dz = Math.abs(z - sb.z);
+                if (dx < sb.halfW && dz < sb.halfL) {
+                    const frac = sb.dir === 'NS' ? (dz / sb.halfL) : (dx / sb.halfW);
+                    y += sb.height * Math.cos(frac * Math.PI * 0.5);
+                    onBump = true;
+                }
+            }
+
+            // Elevated Flyovers (allow driving underneath if prevY is clearly near ground, or on top if on ramp/deck!)
+            for (let i = 0; i < this.flyovers.length; i++) {
+                const fo = this.flyovers[i];
+                const fh = this.evalFlyoverHeight(fo, x, z);
+                if (fh !== null) {
+                    const along = fo.axis === 'EW' ? Math.abs(x - fo.centerX) : Math.abs(z - fo.centerZ);
+                    const onRamp = along > fo.flatHalf;
+                    if (onRamp && Math.abs(prevY - fh) < 2.2) {
+                        y = Math.max(y, fh);
+                        onElevated = true;
+                    } else if (!onRamp && prevY > fo.height - 2.4) {
+                        y = fh;
+                        onElevated = true;
+                    } else if (fh < 1.3 && prevY < 2.0) {
+                        y = Math.max(y, fh);
+                        onElevated = true;
+                    }
+                }
+            }
+
+            // Multi-Storey Parking Garages
+            for (let i = 0; i < this.garages.length; i++) {
+                const gh = this.evalGarageHeight(this.garages[i], x, z, prevY);
+                if (gh !== null) {
+                    y = gh;
+                    onElevated = gh > 0.4;
+                }
+            }
+
+            return { y, onBump, onElevated };
+        },
+
+        getSurfaceSample(x, z, prevY = 0) {
+            const center = this.getGroundHeight(x, z, prevY);
+            const eps = 1.1;
+            const hx = this.getGroundHeight(x + eps, z, center.y).y - this.getGroundHeight(x - eps, z, center.y).y;
+            const hz = this.getGroundHeight(x, z + eps, center.y).y - this.getGroundHeight(x, z - eps, center.y).y;
+            return {
+                y: center.y,
+                onBump: center.onBump,
+                onElevated: center.onElevated,
+                slopeX: hx / (eps * 2),
+                slopeZ: hz / (eps * 2)
+            };
+        }
+    };
+
+    function addWorldCollider(x, z, halfW, halfD, rotY = 0, label = 'Structure', minY = -2, maxY = 40) {
+        worldColliders.push({ x, z, halfW, halfD, rotY, label, minY, maxY });
+    }
+
+    function createBuildingFacadeTexture(baseHex, litHex) {
+        const c = document.createElement('canvas');
+        c.width = 128;
+        c.height = 256;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = baseHex;
+        ctx.fillRect(0, 0, 128, 256);
+
+        for (let y = 10; y < 246; y += 16) {
+            ctx.fillStyle = 'rgba(15, 23, 42, 0.55)';
+            ctx.fillRect(0, y + 11, 128, 3);
+            for (let x = 8; x < 120; x += 16) {
+                const lit = ((x * 13 + y * 7) % 11) > 3;
+                ctx.fillStyle = lit ? litHex : 'rgba(15, 23, 42, 0.85)';
+                ctx.fillRect(x, y, 10, 9);
+            }
+        }
+        const tex = new THREE.CanvasTexture(c);
+        tex.wrapS = THREE.RepeatWrapping;
+        tex.wrapT = THREE.RepeatWrapping;
+        return tex;
+    }
+
+    const BUILDING_MAT_CACHE = [];
+    function getBuildingMaterial(idx) {
+        if (!BUILDING_MAT_CACHE.length) {
+            const bColors = ['#1e293b', '#0f172a', '#334155', '#1e3a5f'];
+            const litColors = ['#38bdf8', '#fde68a', '#bae6fd', '#e0f2fe'];
+            for (let i = 0; i < bColors.length; i++) {
+                const tex = createBuildingFacadeTexture(bColors[i], litColors[i]);
+                tex.repeat.set(2, 4);
+                BUILDING_MAT_CACHE.push(new THREE.MeshStandardMaterial({ map: tex, roughness: 0.32, metalness: 0.55 }));
+            }
+        }
+        return BUILDING_MAT_CACHE[idx % BUILDING_MAT_CACHE.length];
+    }
+
+    // Build a smooth curved asphalt road ribbon that hugs any rolling hill terrain!
+    function buildCurvedRoadRibbon(points, width, roadMat, lineMat) {
+        const halfW = width * 0.5;
+        const pos = [];
+        const indices = [];
+        const linePos = [];
+        const lineIdx = [];
+
+        for (let i = 0; i < points.length; i++) {
+            const p = points[i];
+            const prev = points[Math.max(0, i - 1)];
+            const next = points[Math.min(points.length - 1, i + 1)];
+            let tx = next.x - prev.x;
+            let tz = next.z - prev.z;
+            const len = Math.hypot(tx, tz) || 1;
+            tx /= len; tz /= len;
+            const nx = -tz;
+            const nz = tx;
+
+            const lx = p.x + nx * halfW, lz = p.z + nz * halfW;
+            const rx = p.x - nx * halfW, rz = p.z - nz * halfW;
+            const ly = WorldElevation.getTerrainHeight(lx, lz) + 0.08;
+            const ry = WorldElevation.getTerrainHeight(rx, rz) + 0.08;
+            const cy = WorldElevation.getTerrainHeight(p.x, p.z) + 0.11;
+
+            pos.push(lx, ly, lz, rx, ry, rz);
+            linePos.push(p.x + nx * 0.18, cy, p.z + nz * 0.18, p.x - nx * 0.18, cy, p.z - nz * 0.18);
+
+            if (i < points.length - 1) {
+                const b = i * 2;
+                indices.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+                if (i % 2 === 0) lineIdx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+            }
+        }
+
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+        geo.setIndex(indices);
+        geo.computeVertexNormals();
+        const roadMesh = new THREE.Mesh(geo, roadMat);
+        roadMesh.receiveShadow = true;
+        scene.add(roadMesh);
+
+        const lGeo = new THREE.BufferGeometry();
+        lGeo.setAttribute('position', new THREE.Float32BufferAttribute(linePos, 3));
+        lGeo.setIndex(lineIdx);
+        scene.add(new THREE.Mesh(lGeo, lineMat));
+
+        curvedRoadPolylines.push({ points, width });
+    }
+
+    function buildOpenWorld() {
+        // Sculpted 3D terrain mesh with smooth rolling hills in outer suburban districts!
+        const terrainGeo = new THREE.PlaneGeometry(1480, 1480, 128, 128);
+        terrainGeo.rotateX(-Math.PI / 2);
+        const tPos = terrainGeo.attributes.position;
+        for (let i = 0; i < tPos.count; i++) {
+            const vx = tPos.getX(i);
+            const vz = tPos.getZ(i);
+            tPos.setY(i, WorldElevation.getTerrainHeight(vx, vz));
+        }
+        terrainGeo.computeVertexNormals();
+        const terrainMat = new THREE.MeshStandardMaterial({
+            color: '#225937',
+            map: ProceduralPBR.getGrass(),
+            roughness: 0.92
+        });
+        const ground = new THREE.Mesh(terrainGeo, terrainMat);
+        ground.receiveShadow = true;
+        scene.add(ground);
+
+        // Flat urban asphalt base inside the central city grid
+        const urbanBase = new THREE.Mesh(
+            new THREE.PlaneGeometry(760, 760),
+            new THREE.MeshStandardMaterial({ color: '#1b2433', roughness: 0.92 })
+        );
+        urbanBase.rotation.x = -Math.PI / 2;
+        urbanBase.position.y = 0.008;
+        urbanBase.receiveShadow = true;
+        scene.add(urbanBase);
+
+        const roadMat = new THREE.MeshStandardMaterial({
+            color: '#222b3a',
+            map: ProceduralPBR.getAsphalt(),
+            roughness: 0.78,
+            metalness: 0.08
+        });
+        const plainRoadMat = new THREE.MeshStandardMaterial({ color: '#212a38', roughness: 0.80, metalness: 0.08 });
+        const lineMat = new THREE.MeshBasicMaterial({ color: '#facc15' });
+        const whiteLineMat = new THREE.MeshBasicMaterial({ color: '#e2e8f0' });
+        const crosswalkMat = new THREE.MeshBasicMaterial({ color: '#f1f5f9' });
+        const sidewalkMat = new THREE.MeshStandardMaterial({ color: '#78879b', map: ProceduralPBR.getConcrete(), roughness: 0.80 });
+        const curbMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.68 });
+        const grassMat = new THREE.MeshStandardMaterial({ color: '#1e7e3e', map: ProceduralPBR.getGrass(), roughness: 0.88 });
+        const barrierMat = new THREE.MeshStandardMaterial({ color: '#64748b', metalness: 0.55, roughness: 0.42 });
+
+        const cityRoadSpan = 744;
+        const dashTransforms = [];
+        ROAD_COORDS.forEach(coord => {
+            const nsRoad = new THREE.Mesh(new THREE.PlaneGeometry(ROAD_WIDTH, cityRoadSpan), roadMat);
+            nsRoad.rotation.x = -Math.PI / 2;
+            nsRoad.position.set(coord, 0.022, 0);
+            nsRoad.receiveShadow = true;
+            scene.add(nsRoad);
+
+            const ewRoad = new THREE.Mesh(new THREE.PlaneGeometry(cityRoadSpan, ROAD_WIDTH), roadMat);
+            ewRoad.rotation.x = -Math.PI / 2;
+            ewRoad.position.set(0, 0.026, coord);
+            ewRoad.receiveShadow = true;
+            scene.add(ewRoad);
+
+            for (let d = -356; d <= 356; d += 18) {
+                const nearCross = ROAD_COORDS.some(rc => Math.abs(d - rc) < 15);
+                const nearRoundabout = (coord === 0 && Math.abs(d) < 34);
+                if (nearCross || nearRoundabout) continue;
+
+                dashTransforms.push({ x: coord, z: d, rotY: 0 });
+                dashTransforms.push({ x: d, z: coord, rotY: Math.PI / 2 });
+            }
+        });
+
+        const dashInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(0.32, 6.5), lineMat, dashTransforms.length);
+        const dashDummy = new THREE.Object3D();
+        dashTransforms.forEach((tr, idx) => {
+            dashDummy.position.set(tr.x, 0.04, tr.z);
+            dashDummy.rotation.set(-Math.PI / 2, 0, tr.rotY);
+            dashDummy.updateMatrix();
+            dashInst.setMatrixAt(idx, dashDummy.matrix);
+        });
+        dashInst.instanceMatrix.needsUpdate = true;
+        scene.add(dashInst);
+
+        // SURROUNDING 4-LANE PERIMETER RING HIGHWAY (BELTWAY) WITH CURVED CORNERS & ON-RAMPS
+        const hwLoopPts = [];
+        const hwR = HIGHWAY_COORD;
+        const cornerR = 54;
+        const straightEnd = hwR - cornerR;
+        const addArc = (cx, cz, startA, endA, steps = 16) => {
+            for (let i = 0; i <= steps; i++) {
+                const a = startA + (endA - startA) * (i / steps);
+                hwLoopPts.push({ x: cx + Math.cos(a) * cornerR, z: cz + Math.sin(a) * cornerR });
+            }
+        };
+        const addSeg = (x1, z1, x2, z2, steps = 20) => {
+            for (let i = 1; i < steps; i++) {
+                const t = i / steps;
+                hwLoopPts.push({ x: x1 + (x2 - x1) * t, z: z1 + (z2 - z1) * t });
+            }
+        };
+        addArc(straightEnd, straightEnd, 0, Math.PI * 0.5);
+        addSeg(straightEnd, hwR, -straightEnd, hwR);
+        addArc(-straightEnd, straightEnd, Math.PI * 0.5, Math.PI);
+        addSeg(-hwR, straightEnd, -hwR, -straightEnd);
+        addArc(-straightEnd, -straightEnd, Math.PI, Math.PI * 1.5);
+        addSeg(-straightEnd, -hwR, straightEnd, -hwR);
+        addArc(straightEnd, -straightEnd, Math.PI * 1.5, Math.PI * 2);
+        addSeg(hwR, -straightEnd, hwR, straightEnd);
+        hwLoopPts.push(hwLoopPts[0]);
+        buildCurvedRoadRibbon(hwLoopPts, 28, plainRoadMat, lineMat);
+
+        // Highway Connector On-Ramps linking city avenues (-240, 0, 240) to the Ring Highway
+        [-240, 0, 240].forEach(c => {
+            // North & South connectors
+            [1, -1].forEach(s => {
+                const connNS = new THREE.Mesh(new THREE.PlaneGeometry(18, 92), plainRoadMat);
+                connNS.rotation.x = -Math.PI / 2;
+                connNS.position.set(c, 0.032, s * 404);
+                connNS.receiveShadow = true;
+                scene.add(connNS);
+
+                const connEW = new THREE.Mesh(new THREE.PlaneGeometry(92, 18), plainRoadMat);
+                connEW.rotation.x = -Math.PI / 2;
+                connEW.position.set(s * 404, 0.032, c);
+                connEW.receiveShadow = true;
+                scene.add(connEW);
+            });
+        });
+
+        // Highway Overhead Green Gantry Signs
+        const gantryMat = new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.45 });
+        const gantryPillars = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.7, roughness: 0.3 });
+        [
+            { x: 0, z: -HIGHWAY_COORD, rotY: 0 },
+            { x: 0, z: HIGHWAY_COORD, rotY: 0 },
+            { x: HIGHWAY_COORD, z: 0, rotY: Math.PI / 2 },
+            { x: -HIGHWAY_COORD, z: 0, rotY: Math.PI / 2 }
+        ].forEach(g => {
+            const grp = new THREE.Group();
+            grp.position.set(g.x, 0, g.z);
+            grp.rotation.y = g.rotY;
+            [-15, 15].forEach(px => {
+                const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.42, 8.8, 10), gantryPillars);
+                leg.position.set(px, 4.4, 0);
+                grp.add(leg);
+            });
+            const truss = new THREE.Mesh(new THREE.BoxGeometry(31, 0.65, 0.65), gantryPillars);
+            truss.position.set(0, 8.6, 0);
+            const board = new THREE.Mesh(new THREE.BoxGeometry(14, 2.6, 0.35), gantryMat);
+            board.position.set(0, 8.6, 0.35);
+            grp.add(truss, board);
+            scene.add(grp);
+        });
+
+        // ELEVATED SKYWAY FLYOVERS WITH SMOOTH RAMPS, DECKS, GUARDRAILS & CONCRETE PIERS
+        buildElevatedFlyovers(plainRoadMat, lineMat, curbMat, barrierMat);
+
+        // STRIPED ASPHALT SPEEDBUMPS
+        const bumpMat = new THREE.MeshStandardMaterial({ map: ProceduralPBR.getSpeedbumpTex(), roughness: 0.7 });
+        WorldElevation.speedbumps.forEach(sb => {
+            const len = sb.dir === 'NS' ? sb.halfW * 2 : sb.halfL * 2;
+            const geo = new THREE.CylinderGeometry(sb.height * 2.4, sb.height * 2.4, len, 14, 1, false, 0, Math.PI);
+            geo.scale(1.0, 0.42, 3.2);
+            const mesh = new THREE.Mesh(geo, bumpMat);
+            if (sb.dir === 'NS') {
+                mesh.rotation.z = Math.PI / 2;
+            } else {
+                mesh.rotation.x = Math.PI / 2;
+                mesh.rotation.z = Math.PI / 2;
+            }
+            mesh.position.set(sb.x, 0.01, sb.z);
+            mesh.receiveShadow = true;
+            scene.add(mesh);
+        });
+
+        const blockCenters = [-300, -180, -60, 60, 180, 300];
+        const blockSize = 100;
+        blockCenters.forEach(bx => {
+            blockCenters.forEach(bz => {
+                const isCenterQuad = (Math.abs(bx) === 60 && Math.abs(bz) === 60);
+                const isPark = (bx === -60 && bz === 60) || (bx === 180 && bz === -180);
+                const isSuburbHill = (Math.abs(bx) === 300 && Math.abs(bz) === 300);
+
+                if (isCenterQuad) {
+                    const signX = Math.sign(bx);
+                    const signZ = Math.sign(bz);
+                    const rbR = 28.0;
+                    const innerEdge = 10.0;
+                    const outerEdge = 110.0;
+                    const arcStart = Math.sqrt(rbR * rbR - innerEdge * innerEdge);
+                    const angA = Math.atan2(signZ * arcStart, signX * innerEdge);
+                    const angB = Math.atan2(signZ * innerEdge, signX * arcStart);
+
+                    let deltaAng = angA - angB;
+                    while (deltaAng > Math.PI) deltaAng -= Math.PI * 2;
+                    while (deltaAng < -Math.PI) deltaAng += Math.PI * 2;
+
+                    const shape = new THREE.Shape();
+                    shape.moveTo(signX * innerEdge, signZ * arcStart);
+                    shape.lineTo(signX * innerEdge, signZ * outerEdge);
+                    shape.lineTo(signX * outerEdge, signZ * outerEdge);
+                    shape.lineTo(signX * outerEdge, signZ * innerEdge);
+                    shape.lineTo(signX * arcStart, signZ * innerEdge);
+                    const arcSteps = 36;
+                    for (let k = 1; k <= arcSteps; k++) {
+                        const a = angB + deltaAng * (k / arcSteps);
+                        shape.lineTo(Math.cos(a) * rbR, Math.sin(a) * rbR);
+                    }
+                    shape.closePath();
+
+                    const extGeo = new THREE.ExtrudeGeometry(shape, { depth: 0.24, bevelEnabled: false });
+                    extGeo.rotateX(Math.PI / 2);
+                    const slab = new THREE.Mesh(extGeo, sidewalkMat);
+                    slab.position.set(0, 0.24, 0);
+                    slab.receiveShadow = true;
+                    scene.add(slab);
+
+                    if (isPark) {
+                        const parkRbR = rbR + 5.0;
+                        const pIn = innerEdge + 5.0;
+                        const pOut = outerEdge - 5.0;
+                        const pArcStart = Math.sqrt(parkRbR * parkRbR - pIn * pIn);
+                        const pAngA = Math.atan2(signZ * pArcStart, signX * pIn);
+                        const pAngB = Math.atan2(signZ * pIn, signX * pArcStart);
+                        let pDelta = pAngA - pAngB;
+                        while (pDelta > Math.PI) pDelta -= Math.PI * 2;
+                        while (pDelta < -Math.PI) pDelta += Math.PI * 2;
+
+                        const parkShape = new THREE.Shape();
+                        parkShape.moveTo(signX * pIn, signZ * pArcStart);
+                        parkShape.lineTo(signX * pIn, signZ * pOut);
+                        parkShape.lineTo(signX * pOut, signZ * pOut);
+                        parkShape.lineTo(signX * pOut, signZ * pIn);
+                        parkShape.lineTo(signX * pArcStart, signZ * pIn);
+                        for (let k = 1; k <= arcSteps; k++) {
+                            const a = pAngB + pDelta * (k / arcSteps);
+                            parkShape.lineTo(Math.cos(a) * parkRbR, Math.sin(a) * parkRbR);
+                        }
+                        parkShape.closePath();
+
+                        const parkGeo = new THREE.ExtrudeGeometry(parkShape, { depth: 0.04, bevelEnabled: false });
+                        parkGeo.rotateX(Math.PI / 2);
+                        const parkLawn = new THREE.Mesh(parkGeo, grassMat);
+                        parkLawn.position.set(0, 0.28, 0);
+                        parkLawn.receiveShadow = true;
+                        scene.add(parkLawn);
+                    }
+
+                    const kerbOuterR = rbR + 0.55;
+                    const kerbInnerR = rbR - 0.05;
+                    const kerbShape = new THREE.Shape();
+                    kerbShape.moveTo(Math.cos(angA) * kerbOuterR, Math.sin(angA) * kerbOuterR);
+                    for (let k = 1; k <= arcSteps; k++) {
+                        const a = angA - deltaAng * (k / arcSteps);
+                        kerbShape.lineTo(Math.cos(a) * kerbOuterR, Math.sin(a) * kerbOuterR);
+                    }
+                    for (let k = 0; k <= arcSteps; k++) {
+                        const a = angB + deltaAng * (k / arcSteps);
+                        kerbShape.lineTo(Math.cos(a) * kerbInnerR, Math.sin(a) * kerbInnerR);
+                    }
+                    kerbShape.closePath();
+
+                    const kerbGeo = new THREE.ExtrudeGeometry(kerbShape, { depth: 0.28, bevelEnabled: false });
+                    kerbGeo.rotateX(Math.PI / 2);
+                    const kerbMesh = new THREE.Mesh(kerbGeo, curbMat);
+                    kerbMesh.position.set(0, 0.28, 0);
+                    kerbMesh.receiveShadow = true;
+                    scene.add(kerbMesh);
+                } else if (!isSuburbHill) {
+                    const slab = new THREE.Mesh(
+                        new THREE.BoxGeometry(blockSize, 0.24, blockSize),
+                        isPark ? grassMat : sidewalkMat
+                    );
+                    slab.position.set(bx, 0.12, bz);
+                    slab.receiveShadow = true;
+                    scene.add(slab);
+                }
+
+                // District assignment: Parks, Multi-Storey Parking Garages, Open-Air Car Parks, Curved Hill Suburbs, Landmarks
+                if (isPark) {
+                    buildParkBlock(bx, bz);
+                } else if (bx === 60 && bz === 60) {
+                    buildMultiStoreyGarage(WorldElevation.garages[0], 'Downtown Multi-Storey Garage');
+                } else if (bx === 180 && bz === -60) {
+                    buildMultiStoreyGarage(WorldElevation.garages[1], 'Eastside Parking Garage');
+                } else if (bx === -60 && bz === 180) {
+                    buildOpenAirCarPark(bx, bz, 'Central Park Car Park');
+                } else if (bx === -180 && bz === 180) {
+                    buildOpenAirCarPark(bx, bz, 'Harbor Open Car Park');
+                } else if (bx === -60 && bz === -180) {
+                    buildFuelStation(-68, -168, 'Fuel Station North');
+                } else if (bx === 180 && bz === 180) {
+                    buildFuelStation(188, 168, 'Fuel Station South');
+                } else if (bx === -180 && bz === -60) {
+                    buildSupermarket(bx, bz);
+                } else if (bx === 180 && bz === 60) {
+                    buildHospital(bx, bz);
+                } else if (bx === 60 && bz === -60) {
+                    buildApexHQ(46, -46);
+                } else if (isSuburbHill) {
+                    buildCurvedHillSuburb(bx, bz, plainRoadMat, lineMat);
+                } else {
+                    buildSkyscraperBlock(bx, bz);
+                }
+            });
+        });
+
+        // Civic Plaza Roundabout at (0, 0)
+        const rbOuter = new THREE.Mesh(new THREE.CylinderGeometry(28.05, 28.05, 0.055, 64), plainRoadMat);
+        rbOuter.position.set(0, 0.030, 0);
+        rbOuter.receiveShadow = true;
+        scene.add(rbOuter);
+
+        const rbOuterLine = new THREE.Mesh(new THREE.RingGeometry(25.6, 26.0, 64), whiteLineMat);
+        rbOuterLine.rotation.x = -Math.PI / 2;
+        rbOuterLine.position.set(0, 0.066, 0);
+        scene.add(rbOuterLine);
+
+        for (let a = 0; a < 32; a++) {
+            const seg = new THREE.Mesh(
+                new THREE.RingGeometry(18.85, 19.15, 4, 1, (a / 32) * Math.PI * 2, (Math.PI * 2) / 64),
+                whiteLineMat
+            );
+            seg.rotation.x = -Math.PI / 2;
+            seg.position.set(0, 0.066, 0);
+            scene.add(seg);
+        }
+
+        const rbInnerLine = new THREE.Mesh(new THREE.RingGeometry(12.9, 13.3, 64), whiteLineMat);
+        rbInnerLine.rotation.x = -Math.PI / 2;
+        rbInnerLine.position.set(0, 0.066, 0);
+        scene.add(rbInnerLine);
+
+        const rbIsland = new THREE.Mesh(new THREE.CylinderGeometry(12.1, 12.6, 0.44, 48), curbMat);
+        rbIsland.position.set(0, 0.22, 0);
+        rbIsland.receiveShadow = true;
+        scene.add(rbIsland);
+
+        const rbPlanter = new THREE.Mesh(new THREE.CylinderGeometry(10.8, 10.8, 0.48, 48), grassMat);
+        rbPlanter.position.set(0, 0.24, 0);
+        scene.add(rbPlanter);
+
+        const rbWater = new THREE.Mesh(
+            new THREE.CylinderGeometry(9.2, 9.2, 0.54, 40),
+            new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 0.42, roughness: 0.14, metalness: 0.35 })
+        );
+        rbWater.position.set(0, 0.26, 0);
+        scene.add(rbWater);
+
+        const rbPedestal = new THREE.Mesh(new THREE.CylinderGeometry(2.2, 2.8, 1.8, 16), curbMat);
+        rbPedestal.position.set(0, 1.1, 0);
+        const rbSpire = new THREE.Mesh(
+            new THREE.ConeGeometry(1.4, 7.5, 4),
+            new THREE.MeshStandardMaterial({ color: '#e2e8f0', metalness: 0.85, roughness: 0.15 })
+        );
+        rbSpire.position.set(0, 5.6, 0);
+        scene.add(rbPedestal, rbSpire);
+        addWorldCollider(0, 0, 11.8, 11.8, 0, 'Civic Plaza Fountain');
+
+        // Approach Crosswalks & Yield Bars on the 4 arms of the Civic Plaza Roundabout
+        [-30.5, 30.5].forEach(arm => {
+            const yieldNS = new THREE.Mesh(new THREE.PlaneGeometry(8.5, 0.65), whiteLineMat);
+            yieldNS.rotation.x = -Math.PI / 2;
+            yieldNS.position.set(arm > 0 ? 4.8 : -4.8, 0.04, arm);
+            scene.add(yieldNS);
+
+            const yieldEW = new THREE.Mesh(new THREE.PlaneGeometry(0.65, 8.5), whiteLineMat);
+            yieldEW.rotation.x = -Math.PI / 2;
+            yieldEW.position.set(arm, 0.04, arm > 0 ? -4.8 : 4.8);
+            scene.add(yieldEW);
+
+            for (let s = -7.5; s <= 7.5; s += 2.5) {
+                const cwA = new THREE.Mesh(new THREE.PlaneGeometry(1.3, 3.0), crosswalkMat);
+                cwA.rotation.x = -Math.PI / 2;
+                cwA.position.set(s, 0.04, arm + Math.sign(arm) * 3.2);
+                scene.add(cwA);
+
+                const cwB = new THREE.Mesh(new THREE.PlaneGeometry(3.0, 1.3), crosswalkMat);
+                cwB.rotation.x = -Math.PI / 2;
+                cwB.position.set(arm + Math.sign(arm) * 3.2, 0.04, s);
+                scene.add(cwB);
+            }
+        });
+
+        // Streetlamps along main avenues
+        const poleMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.7, roughness: 0.3 });
+        const lampGlowMat = new THREE.MeshBasicMaterial({ color: '#fef08a' });
+        [-240, -120, 0, 120, 240].forEach(rc => {
+            for (let d = -330; d <= 330; d += 60) {
+                if (Math.abs(d) < 35 && rc === 0) continue;
+                if (ROAD_COORDS.some(cross => Math.abs(d - cross) < 16)) continue;
+                const post = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.15, 6.2, 8), poleMat);
+                post.position.set(rc + 10.8, 3.1, d);
+                const arm = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.12, 0.12), poleMat);
+                arm.position.set(rc + 10.0, 6.15, d);
+                const bulb = new THREE.Mesh(new THREE.BoxGeometry(0.65, 0.10, 0.24), lampGlowMat);
+                bulb.position.set(rc + 9.3, 6.08, d);
+                scene.add(post, arm, bulb);
+                streetLampLights.push(bulb);
+            }
+        });
+
+        // Traffic Lights & Crosswalks at major intersections
+        const cwTransforms = [];
+        [-240, -120, 0, 120, 240].forEach(ix => {
+            [-240, -120, 0, 120, 240].forEach(iz => {
+                if (ix === 0 && iz === 0) return;
+
+                [-12, 12].forEach(off => {
+                    for (let s = -7; s <= 7; s += 2.8) {
+                        cwTransforms.push({ x: ix + s, z: iz + off, rotY: 0 });
+                        cwTransforms.push({ x: ix + off, z: iz + s, rotY: Math.PI / 2 });
+                    }
+                });
+
+                const corners = [
+                    { dx: 11.5, dz: 11.5, axis: 'NS' },
+                    { dx: -11.5, dz: -11.5, axis: 'NS' },
+                    { dx: 11.5, dz: -11.5, axis: 'EW' },
+                    { dx: -11.5, dz: 11.5, axis: 'EW' }
+                ];
+                corners.forEach(c => {
+                    const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 5.6, 8), poleMat);
+                    post.position.set(ix + c.dx, 2.8, iz + c.dz);
+                    scene.add(post);
+
+                    const box = new THREE.Mesh(new THREE.BoxGeometry(0.45, 1.25, 0.45), poleMat);
+                    box.position.set(ix + c.dx, 5.2, iz + c.dz);
+                    scene.add(box);
+
+                    const redLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), new THREE.MeshBasicMaterial({ color: '#ef4444' }));
+                    redLamp.position.set(ix + c.dx, 5.55, iz + c.dz);
+                    const yelLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), new THREE.MeshBasicMaterial({ color: '#451a03' }));
+                    yelLamp.position.set(ix + c.dx, 5.20, iz + c.dz);
+                    const grnLamp = new THREE.Mesh(new THREE.SphereGeometry(0.14, 8, 8), new THREE.MeshBasicMaterial({ color: '#052e16' }));
+                    grnLamp.position.set(ix + c.dx, 4.85, iz + c.dz);
+                    scene.add(redLamp, yelLamp, grnLamp);
+
+                    trafficLights.push({
+                        x: ix, z: iz, axis: c.axis,
+                        redLamp, yelLamp, grnLamp,
+                        state: 'GREEN'
+                    });
+                });
+            });
+        });
+
+        const cwInst = new THREE.InstancedMesh(new THREE.PlaneGeometry(1.4, 3.2), crosswalkMat, cwTransforms.length);
+        const cwDummy = new THREE.Object3D();
+        cwTransforms.forEach((tr, idx) => {
+            cwDummy.position.set(tr.x, 0.038, tr.z);
+            cwDummy.rotation.set(-Math.PI / 2, 0, tr.rotY);
+            cwDummy.updateMatrix();
+            cwInst.setMatrixAt(idx, cwDummy.matrix);
+        });
+        cwInst.instanceMatrix.needsUpdate = true;
+        scene.add(cwInst);
+
+        // Outer Highway Boundary Guardrails
+        const northWall = new THREE.Mesh(new THREE.BoxGeometry(WORLD_HALF * 2, 1.4, 1.5), barrierMat);
+        northWall.position.set(0, 0.7, WORLD_HALF);
+        const southWall = new THREE.Mesh(new THREE.BoxGeometry(WORLD_HALF * 2, 1.4, 1.5), barrierMat);
+        southWall.position.set(0, 0.7, -WORLD_HALF);
+        const eastWall = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.4, WORLD_HALF * 2), barrierMat);
+        eastWall.position.set(WORLD_HALF, 0.7, 0);
+        const westWall = new THREE.Mesh(new THREE.BoxGeometry(1.5, 1.4, WORLD_HALF * 2), barrierMat);
+        westWall.position.set(-WORLD_HALF, 0.7, 0);
+        scene.add(northWall, southWall, eastWall, westWall);
+    }
+
+    function buildElevatedFlyovers(roadMat, lineMat, concreteMat, barrierMat) {
+        WorldElevation.flyovers.forEach(fo => {
+            const steps = 48;
+            const deckPos = [];
+            const deckIdx = [];
+            const railPosL = [], railPosR = [], railIdx = [];
+            const isEW = fo.axis === 'EW';
+            const hw = fo.halfW;
+
+            for (let i = 0; i <= steps; i++) {
+                const u = -fo.halfSpan + (fo.halfSpan * 2) * (i / steps);
+                const wx = isEW ? fo.centerX + u : fo.centerX;
+                const wz = isEW ? fo.centerZ : fo.centerZ + u;
+                const h = WorldElevation.evalFlyoverHeight(fo, wx, wz) || 0;
+
+                const xL = isEW ? wx : wx - hw, zL = isEW ? wz - hw : wz;
+                const xR = isEW ? wx : wx + hw, zR = isEW ? wz + hw : wz;
+                deckPos.push(xL, h, zL, xR, h, zR);
+
+                railPosL.push(xL, h, zL, xL, h + 0.95, zL);
+                railPosR.push(xR, h, zR, xR, h + 0.95, zR);
+
+                if (i < steps) {
+                    const b = i * 2;
+                    deckIdx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+                    railIdx.push(b, b + 1, b + 2, b + 1, b + 3, b + 2);
+                }
+            }
+
+            const deckGeo = new THREE.BufferGeometry();
+            deckGeo.setAttribute('position', new THREE.Float32BufferAttribute(deckPos, 3));
+            deckGeo.setIndex(deckIdx);
+            deckGeo.computeVertexNormals();
+            const deckMatDouble = roadMat.clone();
+            deckMatDouble.side = THREE.DoubleSide;
+            const deckMesh = new THREE.Mesh(deckGeo, deckMatDouble);
+            deckMesh.castShadow = true;
+            deckMesh.receiveShadow = true;
+            scene.add(deckMesh);
+
+            const railMatDbl = barrierMat.clone();
+            railMatDbl.side = THREE.DoubleSide;
+            [railPosL, railPosR].forEach(rp => {
+                const rGeo = new THREE.BufferGeometry();
+                rGeo.setAttribute('position', new THREE.Float32BufferAttribute(rp, 3));
+                rGeo.setIndex(railIdx);
+                rGeo.computeVertexNormals();
+                scene.add(new THREE.Mesh(rGeo, railMatDbl));
+            });
+
+            // Concrete Support Piers along the elevated deck (leaving clear underpass road!)
+            [-28, -16, 16, 28].forEach(u => {
+                [-hw + 1.2, hw - 1.2].forEach(off => {
+                    const px = isEW ? fo.centerX + u : fo.centerX + off;
+                    const pz = isEW ? fo.centerZ + off : fo.centerZ + u;
+                    const pier = new THREE.Mesh(new THREE.CylinderGeometry(0.65, 0.80, fo.height, 12), concreteMat);
+                    pier.position.set(px, fo.height * 0.5, pz);
+                    pier.castShadow = true;
+                    scene.add(pier);
+                    addWorldCollider(px, pz, 0.85, 0.85, 0, 'Flyover Pier', 0, fo.height - 0.5);
+                });
+            });
+        });
+    }
+
+    function buildMultiStoreyGarage(g, label) {
+        const concreteMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', map: ProceduralPBR.getConcrete(), roughness: 0.78 });
+        const wallMat = new THREE.MeshStandardMaterial({ color: '#475569', roughness: 0.72 });
+        const lineMat = new THREE.MeshBasicMaterial({ color: '#f8fafc' });
+        const neonMat = new THREE.MeshStandardMaterial({ color: '#38bdf8', emissive: '#0284c7', emissiveIntensity: 1.4 });
+
+        const zoneSlots = [];
+        const { cx, cz, halfW, halfD, floorH, levels } = g;
+
+        for (let lv = 0; lv < levels; lv++) {
+            const fy = lv * floorH;
+            // Deck slab (leave stairwell/ramp openings on upper levels!)
+            if (lv === 0) {
+                const floor = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, 0.14, halfD * 2), concreteMat);
+                floor.position.set(cx, 0.08, cz);
+                floor.receiveShadow = true;
+                scene.add(floor);
+            } else {
+                // Center + non-ramp bays slab
+                const mainDeck = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2 - 19.6, 0.34, halfD * 2), concreteMat);
+                mainDeck.position.set(cx, fy - 0.17, cz);
+                mainDeck.receiveShadow = true;
+                mainDeck.castShadow = true;
+                scene.add(mainDeck);
+
+                // Side landing strips at north & south ends of ramps
+                [-halfW + 4.9, halfW - 4.9].forEach(rx => {
+                    [-halfD + 6.5, halfD - 6.5].forEach(rz => {
+                        const land = new THREE.Mesh(new THREE.BoxGeometry(10.0, 0.34, 13.0), concreteMat);
+                        land.position.set(cx + rx, fy - 0.17, cz + rz);
+                        land.receiveShadow = true;
+                        scene.add(land);
+                    });
+                });
+            }
+
+            // Perimeter safety parapet walls on upper floors (and side walls on ground)
+            const wallH = 1.15;
+            if (lv > 0) {
+                const nW = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, wallH, 0.5), wallMat);
+                nW.position.set(cx, fy + wallH * 0.5, cz + halfD - 0.25);
+                const sW = new THREE.Mesh(new THREE.BoxGeometry(halfW * 2, wallH, 0.5), wallMat);
+                sW.position.set(cx, fy + wallH * 0.5, cz - halfD + 0.25);
+                const eW = new THREE.Mesh(new THREE.BoxGeometry(0.5, wallH, halfD * 2), wallMat);
+                eW.position.set(cx + halfW - 0.25, fy + wallH * 0.5, cz);
+                const wW = new THREE.Mesh(new THREE.BoxGeometry(0.5, wallH, halfD * 2), wallMat);
+                wW.position.set(cx - halfW + 0.25, fy + wallH * 0.5, cz);
+                scene.add(nW, sW, eW, wW);
+                addWorldCollider(cx, cz + halfD - 0.25, halfW, 0.45, 0, `${label} Wall`, fy, fy + wallH + 1);
+                addWorldCollider(cx, cz - halfD + 0.25, halfW, 0.45, 0, `${label} Wall`, fy, fy + wallH + 1);
+                addWorldCollider(cx + halfW - 0.25, cz, 0.45, halfD, 0, `${label} Wall`, fy, fy + wallH + 1);
+                addWorldCollider(cx - halfW + 0.25, cz, 0.45, halfD, 0, `${label} Wall`, fy, fy + wallH + 1);
+            }
+
+            // Structural columns on Ground & Level 1
+            if (lv < levels - 1) {
+                [-14.2, 14.2].forEach(colX => {
+                    [-20, -7, 7, 20].forEach(colZ => {
+                        const col = new THREE.Mesh(new THREE.BoxGeometry(0.9, floorH, 0.9), concreteMat);
+                        col.position.set(cx + colX, fy + floorH * 0.5, cz + colZ);
+                        col.castShadow = true;
+                        scene.add(col);
+                        addWorldCollider(cx + colX, cz + colZ, 0.65, 0.65, 0, 'Garage Pillar', fy, fy + floorH);
+                    });
+                });
+            }
+
+            // Painted Parking Stalls in the central section (2 columns of 4 bays per floor!)
+            const bayZs = [-13.5, -4.5, 4.5, 13.5];
+            [-7.2, 7.2].forEach(bx => {
+                bayZs.forEach(bz => {
+                    // White stall lines
+                    const line = new THREE.Mesh(new THREE.PlaneGeometry(5.2, 0.16), lineMat);
+                    line.rotation.x = -Math.PI / 2;
+                    line.position.set(cx + bx, fy + 0.04, cz + bz - 2.1);
+                    scene.add(line);
+
+                    zoneSlots.push({
+                        x: cx + bx,
+                        y: fy + 0.02,
+                        z: cz + bz,
+                        yaw: bx > 0 ? -Math.PI / 2 : Math.PI / 2
+                    });
+                });
+            });
+        }
+
+        // Sloped Concrete Driving Ramps: Ramp 1 (Ground->L1 on East), Ramp 2 (L1->L2 on West)
+        const rampLen = Math.hypot(32, floorH);
+        const rampAngle = Math.atan2(floorH, 32);
+
+        const ramp1 = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.32, rampLen), concreteMat);
+        ramp1.position.set(cx + 19.6, floorH * 0.5 - 0.12, cz);
+        ramp1.rotation.x = -rampAngle;
+        ramp1.receiveShadow = true;
+        scene.add(ramp1);
+
+        const ramp2 = new THREE.Mesh(new THREE.BoxGeometry(9.6, 0.32, rampLen), concreteMat);
+        ramp2.position.set(cx - 19.6, floorH * 1.5 - 0.12, cz);
+        ramp2.rotation.x = rampAngle;
+        ramp2.receiveShadow = true;
+        scene.add(ramp2);
+
+        // Glowing Blue "P" Parking Sign Tower at Entrance
+        const signPost = new THREE.Mesh(new THREE.BoxGeometry(4.6, 2.2, 0.5), neonMat);
+        signPost.position.set(cx, floorH * 2 + 2.2, cz - halfD + 0.3);
+        scene.add(signPost);
+
+        parkingZonesMeta.push({ name: label, cx, cz, slots: zoneSlots, isGarage: true });
+    }
+
+    function buildOpenAirCarPark(bx, bz, label) {
+        const lotMat = new THREE.MeshStandardMaterial({ color: '#242f40', roughness: 0.85 });
+        const lineMat = new THREE.MeshBasicMaterial({ color: '#f8fafc' });
+        const curbMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.7 });
+        const lampMat = new THREE.MeshStandardMaterial({ color: '#1e293b', metalness: 0.7, roughness: 0.3 });
+
+        const tarmac = new THREE.Mesh(new THREE.PlaneGeometry(88, 88), lotMat);
+        tarmac.rotation.x = -Math.PI / 2;
+        tarmac.position.set(bx, 0.255, bz);
+        tarmac.receiveShadow = true;
+        scene.add(tarmac);
+
+        const zoneSlots = [];
+        const rows = [-26, -8, 10, 28];
+        const cols = [-28, -20, -12, -4, 4, 12, 20, 28];
+        rows.forEach((rz, rIdx) => {
+            // Wheel stop bar along the row
+            const stopBar = new THREE.Mesh(new THREE.BoxGeometry(62, 0.18, 0.32), curbMat);
+            stopBar.position.set(bx, 0.34, bz + rz + (rIdx % 2 === 0 ? -2.8 : 2.8));
+            scene.add(stopBar);
+
+            cols.forEach((rx, cIdx) => {
+                const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 5.4), lineMat);
+                stripe.rotation.x = -Math.PI / 2;
+                stripe.position.set(bx + rx - 2.0, 0.27, bz + rz);
+                scene.add(stripe);
+
+                if (cIdx % 2 === 0) {
+                    zoneSlots.push({
+                        x: bx + rx,
+                        y: 0.25,
+                        z: bz + rz,
+                        yaw: rIdx % 2 === 0 ? 0 : Math.PI
+                    });
+                }
+            });
+        });
+
+        // Overhead parking lot lamp masts
+        [-32, 32].forEach(lx => {
+            [-32, 32].forEach(lz => {
+                const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 8.5, 8), lampMat);
+                post.position.set(bx + lx, 4.4, bz + lz);
+                const head = new THREE.Mesh(new THREE.BoxGeometry(1.4, 0.22, 0.65), new THREE.MeshBasicMaterial({ color: '#fef08a' }));
+                head.position.set(bx + lx, 8.6, bz + lz);
+                scene.add(post, head);
+                streetLampLights.push(head);
+                addWorldCollider(bx + lx, bz + lz, 0.45, 0.45, 0, 'Lot Lamp');
+            });
+        });
+
+        parkingZonesMeta.push({ name: label, cx: bx, cz: bz, slots: zoneSlots, isGarage: false });
+    }
+
+    // Curved Suburban Roads winding organically across Rolling Hills!
+    function buildCurvedHillSuburb(bx, bz, roadMat, lineMat) {
+        // 1) Sweeping S-Curve Suburban Boulevard traversing the hillside
+        const curve1 = [];
+        for (let i = 0; i <= 28; i++) {
+            const t = i / 28;
+            const localX = -52 + t * 104;
+            const localZ = Math.sin(t * Math.PI * 2) * 26;
+            curve1.push({ x: bx + localX, z: bz + localZ });
+        }
+        buildCurvedRoadRibbon(curve1, 12.5, roadMat, lineMat);
+
+        // 2) Scenic Hilltop Crescent Loop intersecting the boulevard
+        const loopPts = [];
+        for (let i = 0; i <= 32; i++) {
+            const a = (i / 32) * Math.PI * 2;
+            loopPts.push({ x: bx + Math.cos(a) * 32, z: bz + Math.sin(a) * 29 });
+        }
+        buildCurvedRoadRibbon(loopPts, 10.5, roadMat, lineMat);
+
+        // 3) Modern Hillside Homes perched accurately on the rolling terrain!
+        const wallColors = ['#f1f5f9', '#e2e8f0', '#fef3c7', '#e7e5e4'];
+        const roofColors = ['#9a3412', '#334155', '#7c2d12', '#1e293b'];
+        const trunkMat = new THREE.MeshStandardMaterial({ color: '#78350f', roughness: 0.9 });
+        const leafMat = new THREE.MeshStandardMaterial({ color: '#15803d', roughness: 0.85 });
+
+        const houseSpots = [
+            { dx: 0, dz: 0, rot: 0.4 },
+            { dx: -40, dz: -38, rot: 0.8 },
+            { dx: 40, dz: -38, rot: -0.7 },
+            { dx: -40, dz: 38, rot: 2.3 },
+            { dx: 40, dz: 38, rot: -2.4 }
+        ];
+        houseSpots.forEach((hs, idx) => {
+            const hx = bx + hs.dx;
+            const hz = bz + hs.dz;
+            const hy = WorldElevation.getTerrainHeight(hx, hz);
+
+            const wallMat = new THREE.MeshStandardMaterial({ color: wallColors[idx % wallColors.length], roughness: 0.7 });
+            const roofMat = new THREE.MeshStandardMaterial({ color: roofColors[idx % roofColors.length], roughness: 0.65 });
+
+            // Concrete foundation plinth so houses never float on steep slopes
+            const base = new THREE.Mesh(new THREE.BoxGeometry(13.2, 4.5, 11.2), new THREE.MeshStandardMaterial({ color: '#64748b', roughness: 0.85 }));
+            base.position.set(hx, hy - 1.6, hz);
+            base.rotation.y = hs.rot;
+
+            const house = new THREE.Mesh(new THREE.BoxGeometry(12.6, 5.8, 10.6), wallMat);
+            house.position.set(hx, hy + 2.9, hz);
+            house.rotation.y = hs.rot;
+            house.castShadow = true;
+            house.receiveShadow = true;
+
+            const roof = new THREE.Mesh(new THREE.ConeGeometry(9.6, 3.8, 4), roofMat);
+            roof.rotation.y = hs.rot + Math.PI / 4;
+            roof.position.set(hx, hy + 7.6, hz);
+            roof.castShadow = true;
+
+            scene.add(base, house, roof);
+            addWorldCollider(hx, hz, 6.6, 5.8, hs.rot, 'Hillside Residence', hy - 2, hy + 12);
+
+            // Ornamental trees beside each home
+            const tx = hx + 9.5, tz = hz + 4.5;
+            const ty = WorldElevation.getTerrainHeight(tx, tz);
+            const tr = new THREE.Mesh(new THREE.CylinderGeometry(0.35, 0.48, 3.2, 7), trunkMat);
+            tr.position.set(tx, ty + 1.5, tz);
+            const cr = new THREE.Mesh(new THREE.DodecahedronGeometry(2.6, 1), leafMat);
+            cr.position.set(tx, ty + 4.2, tz);
+            scene.add(tr, cr);
+        });
+    }
+<!-- ... existing code ... -->
+    function buildSupermarket(sx, sz) {
+        const store = new THREE.Mesh(
+            new THREE.BoxGeometry(56, 10, 32),
+            new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.55 })
+        );
+        store.position.set(sx, 5.24, sz - 24);
+        store.castShadow = true;
+        scene.add(store);
+        addWorldCollider(sx, sz - 24, 28.4, 16.4, 0, 'Metro Supermarket');
+
+        // Front Open-Air Supermarket Car Park!
+        const tarmac = new THREE.Mesh(
+            new THREE.PlaneGeometry(82, 46),
+            new THREE.MeshStandardMaterial({ color: '#242f40', roughness: 0.85 })
+        );
+        tarmac.rotation.x = -Math.PI / 2;
+        tarmac.position.set(sx, 0.255, sz + 18);
+        tarmac.receiveShadow = true;
+        scene.add(tarmac);
+
+        const lineMat = new THREE.MeshBasicMaterial({ color: '#f8fafc' });
+        const slots = [];
+        [sz + 8, sz + 28].forEach((rz, rIdx) => {
+            [-28, -20, -12, -4, 4, 12, 20, 28].forEach((rx, cIdx) => {
+                const stripe = new THREE.Mesh(new THREE.PlaneGeometry(0.16, 5.2), lineMat);
+                stripe.rotation.x = -Math.PI / 2;
+                stripe.position.set(sx + rx - 2.0, 0.27, rz);
+                scene.add(stripe);
+                if (cIdx % 2 === 0) {
+                    slots.push({ x: sx + rx, y: 0.25, z: rz, yaw: rIdx === 0 ? Math.PI : 0 });
+                }
+            });
+        });
+        parkingZonesMeta.push({ name: 'Metro Supermarket Lot', cx: sx, cz: sz + 18, slots, isGarage: false });
+    }
+<!-- ... existing code ... -->
+    // =========================================================================
+    // 7. ARTICULATED HUMANOID BUILDER & ON-FOOT CHARACTER CONTROLLER
+    // =========================================================================
+    const HUMANOID_SKIN_TONES = ['#f3c6a5', '#e0ac69', '#c68642', '#8d5524', '#ffdbac'];
+    const HUMANOID_HAIR_COLORS = ['#0f172a', '#451a03', '#78350f', '#b45309', '#475569'];
+    const HUMANOID_PANTS_COLORS = ['#0f172a', '#1e293b', '#334155', '#1e3a5f', '#3f3f46'];
+
+    function createHumanoidRig(opts = {}) {
+        const root = new THREE.Group();
+        const bodyTilt = new THREE.Group(); // Pivots whole body for falling/ragdoll animation
+        root.add(bodyTilt);
+
+        const jacketMat = new THREE.MeshStandardMaterial({ color: opts.jacketColor || '#0284c7', roughness: 0.58 });
+        const pantsMat = new THREE.MeshStandardMaterial({ color: opts.pantsColor || '#1e293b', roughness: 0.72 });
+        const skinMat = new THREE.MeshStandardMaterial({ color: opts.skinColor || '#f1c27d', roughness: 0.55 });
+        const hairMat = new THREE.MeshStandardMaterial({ color: opts.hairColor || '#1e1b18', roughness: 0.75 });
+        const shoeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', roughness: 0.55 });
+
+        // Pelvis & Sculpted Torso
+        const pelvis = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.16, 0.22), pantsMat);
+        pelvis.position.y = 0.86;
+        const torso = new THREE.Mesh(new THREE.CylinderGeometry(0.22, 0.18, 0.54, 12), jacketMat);
+        torso.scale.set(1.12, 1.0, 0.68);
+        torso.position.y = 1.20;
+        torso.castShadow = !!opts.castShadow;
+
+        // Neck, Sculpted Head & Hair
+        const neck = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.07, 0.10, 10), skinMat);
+        neck.position.y = 1.50;
+        const head = new THREE.Mesh(new THREE.SphereGeometry(0.135, 14, 12), skinMat);
+        head.scale.set(0.92, 1.08, 0.96);
+        head.position.y = 1.64;
+        head.castShadow = !!opts.castShadow;
+
+        const hair = new THREE.Mesh(new THREE.SphereGeometry(0.142, 12, 10, 0, Math.PI * 2, 0, Math.PI * 0.58), hairMat);
+        hair.position.set(0, 1.66, -0.01);
+
+        // Articulated Shoulder-Pivoted Arms with Forearms & Hands
+        const buildArm = (side) => {
+            const shoulder = new THREE.Group();
+            shoulder.position.set(side * 0.28, 1.42, 0);
+            const upper = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.048, 0.30, 8), jacketMat);
+            upper.position.y = -0.15;
+            const forearm = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.038, 0.26, 8), skinMat);
+            forearm.position.y = -0.41;
+            const hand = new THREE.Mesh(new THREE.SphereGeometry(0.042, 8, 8), skinMat);
+            hand.position.y = -0.55;
+            shoulder.add(upper, forearm, hand);
+            return shoulder;
+        };
+
+        // Articulated Hip-Pivoted Legs with Shins & Sneakers
+        const buildLeg = (side) => {
+            const hip = new THREE.Group();
+            hip.position.set(side * 0.11, 0.82, 0);
+            const thigh = new THREE.Mesh(new THREE.CylinderGeometry(0.072, 0.060, 0.40, 8), pantsMat);
+            thigh.position.y = -0.20;
+            const shin = new THREE.Mesh(new THREE.CylinderGeometry(0.056, 0.046, 0.38, 8), pantsMat);
+            shin.position.y = -0.56;
+            const shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 0.22), shoeMat);
+            shoe.position.set(0, -0.77, 0.045);
+            hip.add(thigh, shin, shoe);
+            return hip;
+        };
+
+        const armL = buildArm(1);
+        const armR = buildArm(-1);
+        const legL = buildLeg(1);
+        const legR = buildLeg(-1);
+
+        bodyTilt.add(pelvis, torso, neck, head, hair, armL, armR, legL, legR);
+        return { root, bodyTilt, torso, head, armL, armR, legL, legR };
+    }
+
+    class WalkingCharacter {
+        constructor() {
+            this.rig = createHumanoidRig({
+                jacketColor: '#0284c7',
+                pantsColor: '#0f172a',
+                skinColor: '#f1c27d',
+                hairColor: '#1e1b18',
+                castShadow: true
+            });
+            this.root = this.rig.root;
+            this.pos = new THREE.Vector3(3.2, 0, 26);
+            this.yaw = 0;
+            this.walkPhase = 0;
+            this.root.visible = false;
+            scene.add(this.root);
+        }
+
+        update(dt) {
+            const b = ControlSettings.binds;
+            const fwd = (GameState.keys[b.forward] || GameState.keys['ArrowUp'] || GameState.touch.gas ? 1 : 0) -
+                        (GameState.keys[b.backward] || GameState.keys['ArrowDown'] || GameState.touch.brake ? 1 : 0);
+            const strafe = (GameState.keys[b.left] || GameState.keys['ArrowLeft'] || GameState.touch.left ? 1 : 0) -
+                           (GameState.keys[b.right] || GameState.keys['ArrowRight'] || GameState.touch.right ? 1 : 0);
+
+            const sprint = GameState.keys[b.nos] ? 1.75 : 1.0;
+            const moveSpeed = 5.4 * sprint;
+
+            if (fwd !== 0 || strafe !== 0) {
+                const camForward = new THREE.Vector3(Math.sin(GameState.camYaw), 0, Math.cos(GameState.camYaw));
+                const camRight = new THREE.Vector3(Math.cos(GameState.camYaw), 0, -Math.sin(GameState.camYaw));
+                const dir = new THREE.Vector3()
+                    .addScaledVector(camForward, fwd)
+                    .addScaledVector(camRight, strafe)
+                    .normalize();
+
+                this.pos.addScaledVector(dir, moveSpeed * dt);
+                this.yaw = Math.atan2(dir.x, dir.z);
+                this.walkPhase += dt * 10.5 * sprint;
+                const sw = Math.sin(this.walkPhase);
+                this.rig.legL.rotation.x = sw * 0.68;
+                this.rig.legR.rotation.x = -sw * 0.68;
+                this.rig.armL.rotation.x = -sw * 0.58;
+                this.rig.armR.rotation.x = sw * 0.58;
+                this.rig.bodyTilt.position.y = Math.abs(Math.cos(this.walkPhase)) * 0.045;
+            } else {
+                this.rig.legL.rotation.x *= 0.82;
+                this.rig.legR.rotation.x *= 0.82;
+                this.rig.armL.rotation.x *= 0.82;
+                this.rig.armR.rotation.x *= 0.82;
+                this.rig.bodyTilt.position.y *= 0.82;
+            }
+
+            this.pos.x = Math.max(-WORLD_HALF + 3, Math.min(WORLD_HALF - 3, this.pos.x));
+            this.pos.z = Math.max(-WORLD_HALF + 3, Math.min(WORLD_HALF - 3, this.pos.z));
+            const groundH = WorldElevation.getGroundHeight(this.pos.x, this.pos.z, this.pos.y).y;
+            this.pos.y += (groundH - this.pos.y) * Math.min(1, dt * 16);
+
+            for (let i = 0; i < worldColliders.length; i++) {
+                const c = worldColliders[i];
+                if (this.pos.y + 1.5 < c.minY || this.pos.y > c.maxY) continue;
+                const dx = this.pos.x - c.x;
+                const dz = this.pos.z - c.z;
+                const ox = (c.halfW + 0.45) - Math.abs(dx);
+                const oz = (c.halfD + 0.45) - Math.abs(dz);
+                if (ox > 0 && oz > 0) {
+                    if (ox < oz) this.pos.x += (dx >= 0 ? ox : -ox);
+                    else this.pos.z += (dz >= 0 ? oz : -oz);
+                }
+            }
+
+            this.root.position.copy(this.pos);
+            this.root.rotation.y = this.yaw;
+        }
+    }
+    const player = new WalkingCharacter();
+<!-- ... existing code ... -->
+            this.bodyMat = new THREE.MeshStandardMaterial({ color: '#b91c1c', metalness: 0.78, roughness: 0.14, envMapIntensity: 1.45 });
+            this.carbonMat = new THREE.MeshStandardMaterial({ color: '#111827', metalness: 0.35, roughness: 0.42, envMapIntensity: 0.9 });
+            this.alloyMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.86, roughness: 0.22, envMapIntensity: 1.35 });
+            this.chromeMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', metalness: 0.98, roughness: 0.06, envMapIntensity: 1.65 });
+            this.glassMat = new THREE.MeshStandardMaterial({
+                color: '#060c18', metalness: 0.94, roughness: 0.04, transparent: true, opacity: 0.74, side: THREE.DoubleSide, envMapIntensity: 1.85
+            });
+            this.rimMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', metalness: 0.92, roughness: 0.12, envMapIntensity: 1.45 });
+            this.tireMat = new THREE.MeshStandardMaterial({ color: '#0c1017', roughness: 0.88 });
+            this.rotorMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', metalness: 0.84, roughness: 0.28 });
+            this.caliperMat = new THREE.MeshStandardMaterial({ color: '#dc2626', metalness: 0.48, roughness: 0.30 });
+            this.headlightMat = new THREE.MeshStandardMaterial({ color: '#ffffff', emissive: '#e0f2fe', emissiveIntensity: 2.0 });
+            this.drlMat = new THREE.MeshStandardMaterial({ color: '#f8fafc', emissive: '#38bdf8', emissiveIntensity: 1.8 });
+            this.taillightMat = new THREE.MeshStandardMaterial({ color: '#ef4444', emissive: '#dc2626', emissiveIntensity: 1.6 });
+            this.amberMat = new THREE.MeshStandardMaterial({ color: '#f59e0b', emissive: '#f59e0b', emissiveIntensity: 1.2 });
+            this.teakMat = new THREE.MeshStandardMaterial({ map: ProceduralPBR.getTeakWood(), roughness: 0.52, metalness: 0.05 });
+<!-- ... existing code ... -->
+            const frontAxleZ = spec.wheelbase * 0.52;
+            const rearAxleZ = -spec.wheelbase * 0.48;
+            const wheelR = isPickup ? 0.50 : (isSuv ? 0.42 : (spec.id === 'yaris_grs' ? 0.33 : 0.36));
+
+            const doorFrontZ = isPickup ? 0.94 : (frontAxleZ - wheelR - 0.14);
+            const doorRearZ = isPickup ? -0.44 : (rearAxleZ + wheelR + 0.14);
+            const fenderThick = 0.12;
+
+            // Smooth Lofted Floorpan & Interior Cabin Tub
+            this.addSculptedPart(this.chassis, spec.halfW * 1.72, 0.10, spec.halfL * 1.84, 0, yBot + 0.04, 0, this.carbonMat, {
+                crownX: 0, crownZ: 0, taperFront: 0.14, taperRear: 0.10, segX: 6, segZ: 10
+            }, true);
+            this.addRoundedBox(this.chassis, spec.halfW * 1.38, 0.14, Math.max(1.0, doorFrontZ - doorRearZ), 0, yBot + 0.11, (doorFrontZ + doorRearZ) * 0.5, this.carbonMat, false, 0.02);
+
+            // Exact Greenhouse & Roof Coordinates (Shared by Pillars, Roof, Windshield, Rear Glass, and Door Windows!)
+            const cabinH = roofH - yBeltF;
+            const wsZ = doorFrontZ - 0.02;
+            const wsAngle = isPickup ? -0.20 : (isSuv ? -0.44 : (isHyper ? -0.82 : -0.64));
+            const roofFrontZ = wsZ - Math.sin(Math.abs(wsAngle)) * cabinH * 0.82;
+
+            let roofRearZ, rwAngle, trunkHingeZ;
+            if (isPickup) {
+                roofRearZ = doorRearZ + 0.03;
+                rwAngle = 0.06;
+                trunkHingeZ = -spec.halfL + 0.16;
+            } else if (isHatch || style === 'suv') {
+                roofRearZ = -spec.halfL + 0.36;
+                rwAngle = isHatch ? 0.42 : 0.32;
+                trunkHingeZ = roofRearZ;
+            } else if (style === 'suv_coupe') {
+                roofRearZ = rearAxleZ + 0.18;
+                rwAngle = 0.72;
+                trunkHingeZ = roofRearZ;
+            } else if (style === 'coupe') {
+                roofRearZ = rearAxleZ + 0.12;
+                rwAngle = 0.78;
+                trunkHingeZ = -spec.halfL + 0.56;
+            } else if (isHyper) {
+                roofRearZ = -0.35;
+                rwAngle = 0.88;
+                trunkHingeZ = -0.52;
+            } else {
+                roofRearZ = rearAxleZ * 0.62;
+                rwAngle = 0.64;
+                trunkHingeZ = rearAxleZ * 0.62 - Math.sin(rwAngle) * cabinH * 0.68;
+            }
+
+            const roofLen = Math.max(0.65, roofFrontZ - roofRearZ);
+            const roofMidZ = (roofFrontZ + roofRearZ) * 0.5;
+            const roofWidth = spec.halfW * (isHyper ? 1.24 : (isPickup ? 1.78 : 1.44));
+            const beltHalfX = spec.halfW - (isPickup ? 0.035 : 0.065);
+            const roofHalfXFront = roofWidth * 0.47;
+            const roofHalfXRear = roofWidth * (isHyper ? 0.43 : 0.47);
+<!-- ... existing code ... -->
+            // Properly Oriented Recessed Wheelhouse Arch Liners (strictly inside body, zero protrusion!)
+            const archR = wheelR + 0.055;
+            const wellGeo = AutomotiveSurfaceBuilder.createWheelWellLinerGeo(archR + 0.01, 0.30);
+            [-1, 1].forEach(side => {
+                const wellAxles = isPickup ? [1.72, -0.82, -2.05] : [frontAxleZ, rearAxleZ];
+                wellAxles.forEach(az => {
+                    const liner = new THREE.Mesh(wellGeo, this.carbonMat);
+                    liner.position.set(side * (spec.halfW - 0.22), wheelR, az);
+                    this.chassis.add(liner);
+                });
+            });
+
+            // Smooth Lofted Parametric Front & Rear Fenders + Flush Outward-Opening Doors
+            const bodyTumble = isPickup ? 0.014 : (isHyper ? 0.11 : 0.075);
+            const bodyBarrel = isPickup ? 0.012 : (isHyper ? 0.055 : 0.042);
+            const bodyFlare = isPickup ? 0.025 : (isHyper ? 0.055 : 0.038);
+            const taperF = isHyper ? 0.16 : (isPickup ? 0.01 : 0.09);
+            const taperR = isHyper ? 0.14 : (isPickup ? 0.01 : 0.07);
+
+            [-1, 1].forEach(side => {
+                const hingeOutX = side * (spec.halfW - 0.012);
+
+                const frontFenderGeo = AutomotiveSurfaceBuilder.createLoftedBodysideGeo({
+                    zStart: doorFrontZ,
+                    zEnd: spec.halfL - 0.12,
+                    stepsZ: 22,
+                    sideSign: side,
+                    halfW: spec.halfW,
+                    yBot,
+                    yBeltRear: yBeltR,
+                    yBeltFront: yBeltF,
+                    arches: [{ z: isPickup ? 1.72 : frontAxleZ, y: wheelR, r: archR }],
+                    tumblehome: bodyTumble,
+                    barrel: bodyBarrel,
+                    flareOut: bodyFlare,
+                    taperFront: taperF,
+                    taperRear: taperR,
+                    zBodyRear: -spec.halfL + 0.12,
+                    zBodyFront: spec.halfL - 0.12
+                });
+                const frontFender = new THREE.Mesh(frontFenderGeo, this.bodyMat);
+                frontFender.castShadow = this.isPlayer;
+                frontFender.receiveShadow = true;
+                frontFender.userData.isBodywork = true;
+                this.chassis.add(frontFender);
+
+                const rearArches = isPickup
+                    ? [{ z: -0.82, y: wheelR, r: archR }, { z: -2.05, y: wheelR, r: archR }]
+                    : [{ z: rearAxleZ, y: wheelR, r: archR }];
+                const rearFenderGeo = AutomotiveSurfaceBuilder.createLoftedBodysideGeo({
+                    zStart: -spec.halfL + 0.12,
+                    zEnd: doorRearZ,
+                    stepsZ: 24,
+                    sideSign: side,
+                    halfW: spec.halfW,
+                    yBot,
+                    yBeltRear: isPickup ? (yBeltR - 0.14) : yBeltR,
+                    yBeltFront: isPickup ? (yBeltR - 0.14) : yBeltF,
+                    arches: rearArches,
+                    tumblehome: bodyTumble,
+                    barrel: bodyBarrel,
+                    flareOut: bodyFlare,
+                    taperFront: taperF,
+                    taperRear: taperR,
+                    zBodyRear: -spec.halfL + 0.12,
+                    zBodyFront: spec.halfL - 0.12
+                });
+                const rearFender = new THREE.Mesh(rearFenderGeo, this.bodyMat);
+                rearFender.castShadow = this.isPlayer;
+                rearFender.receiveShadow = true;
+                rearFender.userData.isBodywork = true;
+                this.chassis.add(rearFender);
+<!-- ... existing code ... -->
+                    const dStrut = AutomotiveSurfaceBuilder.createPillarStrut(qBR, qTR, 0.075, 0.12);
+                    const dMesh = new THREE.Mesh(dStrut.geo, pillarMat);
+                    dMesh.position.copy(dStrut.mid);
+                    dMesh.quaternion.copy(dStrut.quat);
+                    dMesh.userData.isBodywork = true;
+                    this.chassis.add(dMesh);
+                } else {
+                    const rwBotZ = isPickup ? (doorRearZ + 0.02) : trunkHingeZ;
+                    const cBot = new THREE.Vector3(side * (isPickup ? beltHalfX : spec.halfW * 0.80), yBeltR - 0.01, rwBotZ);
+                    const cTop = new THREE.Vector3(side * roofHalfXRear, roofH - 0.02, roofRearZ);
+                    const cStrut = AutomotiveSurfaceBuilder.createPillarStrut(cBot, cTop, 0.075, 0.12);
+                    const cMesh = new THREE.Mesh(cStrut.geo, pillarMat);
+                    cMesh.position.copy(cStrut.mid);
+                    cMesh.quaternion.copy(cStrut.quat);
+                    cMesh.userData.isBodywork = true;
+                    this.chassis.add(cMesh);
+                }
+            });
+
+            // Exact-Corner Trapezoidal Rear Glass (for Saloon, Coupe, Hypercar, Pickup)
+            if (!isHatch && style !== 'suv' && style !== 'suv_coupe') {
+                const rwBotZ = isPickup ? (doorRearZ + 0.02) : trunkHingeZ;
+                const rwHalfXBot = isPickup ? (beltHalfX - 0.04) : (spec.halfW * 0.78);
+                const rwBL = new THREE.Vector3(rwHalfXBot, yBeltR - 0.01, rwBotZ);
+                const rwBR = new THREE.Vector3(-rwHalfXBot, yBeltR - 0.01, rwBotZ);
+                const rwTR = new THREE.Vector3(-roofHalfXRear, roofH - 0.02, roofRearZ);
+                const rwTL = new THREE.Vector3(roofHalfXRear, roofH - 0.02, roofRearZ);
+                const rwMesh = new THREE.Mesh(AutomotiveSurfaceBuilder.createFlushQuadGlass(rwBL, rwBR, rwTR, rwTL, isPickup ? 0.008 : 0.028, 8, 5), this.glassMat);
+                this.chassis.add(rwMesh);
+            }
+
+            // Trunk / SUV Liftgate / Authentic Teak-Lined Pickup Bed / Mid-Engine Clamshell
+            if (isPickup) {
+                // Solid Rear Cabin Bulkhead behind the rear seats
+                this.addRoundedBox(this.chassis, beltHalfX * 1.94, (yBeltR - yBot) * 0.94, 0.10, 0, (yBeltR + yBot) * 0.5, doorRearZ + 0.04, this.bodyMat, true, 0.02);
+                const bedLen = Math.max(1.8, doorRearZ - (-spec.halfL + 0.16));
+                const bedMidZ = (doorRearZ + (-spec.halfL + 0.16)) * 0.5;
+                const bedFloorY = yBot + 0.42;
+                const bedWallTopY = yBeltR - 0.14;
+                // Authentic Bamboo/Teak Wood Pickup Bed Floor!
+                this.addRoundedBox(this.chassis, spec.halfW * 1.66, 0.08, bedLen, 0, bedFloorY, bedMidZ, this.teakMat, false, 0.01);
+                // Inner bed walls & protective top bed rails
+                [-1, 1].forEach(side => {
+                    this.addRoundedBox(this.chassis, 0.10, bedWallTopY - bedFloorY, bedLen, side * (spec.halfW - 0.12), (bedWallTopY + bedFloorY) * 0.5, bedMidZ, this.carbonMat, false, 0.015);
+                    this.addRoundedBox(this.chassis, 0.13, 0.05, bedLen, side * (spec.halfW - 0.06), bedWallTopY, bedMidZ, this.carbonMat, true, 0.012);
+                });
+                // Hinged Pickup Tailgate (flush with bed rail height, opens downward cleanly!)
+                const gateH = bedWallTopY - bedFloorY;
+                this.panels.trunk.pivot.position.set(0, bedFloorY, -spec.halfL + 0.14);
+                this.addRoundedBox(this.panels.trunk.pivot, spec.halfW * 1.84, gateH, 0.11, 0, gateH * 0.5, 0, this.bodyMat, false, 0.02);
+                this.addRoundedBox(this.panels.trunk.pivot, spec.halfW * 1.86, 0.05, 0.12, 0, gateH, 0, this.carbonMat, false, 0.01);
+                this.chassis.add(this.panels.trunk.pivot);
+            } else if (isHatch || style === 'suv' || style === 'suv_coupe') {
+                const gateH = roofH - yBeltR + 0.04;
+                const gateBackZ = -spec.halfL + 0.16;
+                const gateSpanZ = Math.max(0.22, trunkHingeZ - gateBackZ);
+                const gateLen = Math.hypot(gateH, gateSpanZ);
+                const gateSlope = Math.atan2(gateSpanZ, gateH);
+
+                this.panels.trunk.pivot.position.set(0, roofH - 0.02, trunkHingeZ);
+                const gateUpper = this.addRoundedBox(this.panels.trunk.pivot, roofWidth * 0.90, gateLen * 0.60, 0.06, 0, -gateH * 0.30, -gateSpanZ * 0.32, this.glassMat, false, 0.02);
+                gateUpper.rotation.x = gateSlope;
+                const gateLower = this.addSculptedPart(this.panels.trunk.pivot, spec.halfW * 1.72, gateLen * 0.44, 0.10, 0, -gateH * 0.76, -gateSpanZ * 0.80, this.bodyMat, {
+                    crownX: 0.03, taperRear: 0.08, segX: 8, segZ: 3
+                }, false);
+                gateLower.rotation.x = gateSlope * 0.55;
+                this.chassis.add(this.panels.trunk.pivot);
+            } else {
+                const trunkLen = Math.max(0.45, Math.abs(-spec.halfL + 0.14 - trunkHingeZ));
+                this.panels.trunk.pivot.position.set(0, yBeltR, trunkHingeZ);
+                this.addSculptedPart(this.panels.trunk.pivot, spec.halfW * 1.66, 0.10, trunkLen, 0, -0.02, -trunkLen * 0.5, this.bodyMat, {
+                    crownX: 0.045, crownZ: 0.025, taperFront: 0.04, taperRear: isHyper ? 0.22 : 0.12, dropRear: isHyper ? 0.10 : 0.05, segX: 12, segZ: 8
+                }, false);
+                if (isHyper) {
+                    this.addRoundedBox(this.panels.trunk.pivot, spec.halfW * 0.82, 0.04, trunkLen * 0.62, 0, 0.035, -trunkLen * 0.46, this.glassMat, false, 0.015);
+                }
+                this.chassis.add(this.panels.trunk.pivot);
+            }
+
+            // Sculpted Curved Front & Rear Bumpers (Fixed low heavy-duty steel bumper on G63 6x6!)
+            const frontBumperH = isPickup ? 0.36 : Math.max(0.32, yBeltF - yBot - 0.03);
+            const fbGeo = AutomotiveSurfaceBuilder.createWrapBumperGeometry(
+                spec.halfW * (isPickup ? 1.98 : 1.92), frontBumperH, isPickup ? 0.34 : 0.38,
+                isPickup ? 0.03 : (isHyper ? 0.28 : 0.20),
+                isPickup ? 0.0 : 0.09, 20, 6
+            );
+            const fbMesh = new THREE.Mesh(fbGeo, isPickup ? this.carbonMat : this.bodyMat);
+            fbMesh.position.set(0, yBot + frontBumperH * 0.5, spec.halfL - 0.10);
+            fbMesh.castShadow = true;
+            fbMesh.userData.isBodywork = true;
+            this.chassis.add(fbMesh);
+
+            if (isPickup) {
+                // Boxy Upper Front Nose Fascia above steel bumper (holds round headlamps + Panamericana grille)
+                const upperNoseH = (yBeltF - (yBot + frontBumperH)) + 0.02;
+                this.addRoundedBox(this.chassis, spec.halfW * 1.94, upperNoseH, 0.28, 0, yBot + frontBumperH + upperNoseH * 0.5 - 0.01, spec.halfL - 0.15, this.bodyMat, true, 0.03);
+                // Low Heavy-Duty Steel Step Rear Bumper (NO giant wall blocking the pickup bed!)
+                this.addRoundedBox(this.chassis, spec.halfW * 1.98, 0.28, 0.32, 0, yBot + 0.14, -spec.halfL + 0.06, this.carbonMat, true, 0.03);
+                this.addRoundedBox(this.chassis, spec.halfW * 1.72, 0.06, 0.26, 0, yBot + 0.29, -spec.halfL + 0.04, this.alloyMat, true, 0.01);
+            } else {
+                const rearBumperH = Math.max(0.34, yBeltR - yBot);
+                const rbGeo = AutomotiveSurfaceBuilder.createWrapBumperGeometry(
+                    spec.halfW * 1.92, rearBumperH, 0.34,
+                    0.16, 0.04, 18, 5
+                );
+                const rbMesh = new THREE.Mesh(rbGeo, this.bodyMat);
+                rbMesh.rotation.y = Math.PI;
+                rbMesh.position.set(0, yBot + rearBumperH * 0.5, -spec.halfL + 0.14);
+                rbMesh.castShadow = true;
+                rbMesh.userData.isBodywork = true;
+                this.chassis.add(rbMesh);
+            }
+
+            // Individual Bespoke Hyper-Realistic Exterior Details per Vehicle (ALL welded to SoftBody!)
+            this.buildIndividualCarDetails(spec, {
+                yBot, yBeltF, yBeltR, roofH, roofMidZ, roofLen, roofRearZ, roofWidth,
+                doorFrontZ, doorRearZ, frontAxleZ: isPickup ? 1.72 : frontAxleZ, rearAxleZ, wheelR, frontBumperH, isPickup, isSuv, isHyper
+            });
+
+            // Wheels & Tires
+            if (isPickup) {
+                [1.72, -0.82, -2.05].forEach((wz, idx) => {
+                    this.addWheel(-0.98, 0.50, wz, 0.50, 0.35, idx === 0, idx === 0 ? 'axleFR' : 'axleRR');
+                    this.addWheel(0.98, 0.50, wz, 0.50, 0.35, idx === 0, idx === 0 ? 'axleFL' : 'axleRL');
+                });
+            } else {
+                const trackX = spec.halfW - 0.14;
+                this.addWheel(-trackX, wheelR, frontAxleZ, wheelR, isSuv ? 0.29 : 0.25, true, 'axleFR');
+                this.addWheel(trackX, wheelR, frontAxleZ, wheelR, isSuv ? 0.29 : 0.25, true, 'axleFL');
+                this.addWheel(-trackX, wheelR, rearAxleZ, wheelR, isSuv ? 0.30 : 0.27, false, 'axleRR');
+                this.addWheel(trackX, wheelR, rearAxleZ, wheelR, isSuv ? 0.30 : 0.27, false, 'axleRL');
+            }
+        }
+
+        buildIndividualCarDetails(spec, d) {
+            const hlY = d.isPickup ? (d.yBeltF - 0.24) : (d.yBeltF - 0.16);
+            const tlY = d.isPickup ? (d.yBot + 0.58) : (d.yBeltR - 0.15);
+
+            // 1. Bespoke Real-Life Headlamps & Taillights per Model
+            [-spec.halfW * 0.68, spec.halfW * 0.68].forEach(lx => {
+                const s = Math.sign(lx);
+                if (d.isPickup) {
+                    // Iconic G63 Square Black Bezel + Circular Halo LED Headlamp
+                    this.addRoundedBox(this.chassis, 0.34, 0.32, 0.08, lx, hlY, spec.halfL - 0.01, this.carbonMat, true, 0.02);
+                    const halo = new THREE.Mesh(new THREE.TorusGeometry(0.115, 0.018, 10, 24), this.drlMat);
+                    halo.position.set(lx, hlY, spec.halfL + 0.036);
+                    halo.userData.isBodywork = true;
+                    const bulb = new THREE.Mesh(new THREE.CylinderGeometry(0.085, 0.085, 0.04, 18), this.headlightMat);
+                    bulb.rotation.x = Math.PI / 2;
+                    bulb.position.set(lx, hlY, spec.halfL + 0.02);
+                    bulb.userData.isBodywork = true;
+                    this.chassis.add(halo, bulb);
+                    // Iconic G-Wagon Hood-Top Corner Turn Indicator Pods!
+                    this.addRoundedBox(this.chassis, 0.085, 0.065, 0.19, lx * 1.16, d.yBeltF + 0.035, spec.halfL - 0.32, this.carbonMat, true, 0.015);
+                    this.addRoundedBox(this.chassis, 0.075, 0.038, 0.16, lx * 1.16, d.yBeltF + 0.065, spec.halfL - 0.32, this.amberMat, true, 0.012);
+                    // Compact G-Class Rear Bumper-Level Rectangular LED Taillamps
+                    this.addRoundedBox(this.chassis, 0.28, 0.11, 0.09, lx * 1.14, tlY, -spec.halfL + 0.08, this.taillightMat, true, 0.02);
+                } else if (spec.id === 'chiron_ss') {
+                    // Bugatti Quad-Eye 4-LED Horizontal Headlight Cluster
+                    this.addRoundedBox(this.chassis, 0.42, 0.095, 0.14, lx, hlY, spec.halfL - 0.05, this.carbonMat, true, 0.02);
+                    for (let q = 0; q < 4; q++) {
+                        this.addRoundedBox(this.chassis, 0.062, 0.045, 0.05, lx + (q - 1.5) * 0.09, hlY, spec.halfL + 0.01, this.headlightMat, true, 0.01);
+                    }
+                } else if (spec.id === 'bmw_5') {
+                    // BMW Twin Angel-Eye L-Shaped LED Headlights + L-Shaped Taillights
+                    this.addRoundedBox(this.chassis, 0.40, 0.095, 0.14, lx, hlY, spec.halfL - 0.05, this.carbonMat, true, 0.025);
+                    [-0.08, 0.08].forEach(ox => {
+                        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.009, 8, 16), this.drlMat);
+                        ring.position.set(lx + ox, hlY, spec.halfL + 0.015);
+                        ring.userData.isBodywork = true;
+                        this.chassis.add(ring);
+                    });
+                    this.addRoundedBox(this.chassis, 0.48, 0.10, 0.12, lx, tlY, -spec.halfL + 0.04, this.taillightMat, true, 0.02);
+                } else if (spec.id === 'range_rover') {
+                    // Minimalist Range Rover Twin-Projector Headlights + Iconic Vertical Dark Taillights
+                    this.addRoundedBox(this.chassis, 0.38, 0.10, 0.14, lx, hlY, spec.halfL - 0.04, this.headlightMat, true, 0.02);
+                    this.addRoundedBox(this.chassis, 0.11, 0.48, 0.10, lx * 1.15, tlY - 0.05, -spec.halfL + 0.04, this.taillightMat, true, 0.02);
+                } else {
+                    const hl = this.addRoundedBox(this.chassis, 0.38, 0.082, 0.14, lx, hlY, spec.halfL - 0.05, this.headlightMat, true, 0.03);
+                    hl.rotation.y = s * 0.24;
+                    const drl = this.addRoundedBox(this.chassis, 0.40, 0.022, 0.145, lx, hlY - 0.045, spec.halfL - 0.045, this.drlMat, true, 0.01);
+                    drl.rotation.y = s * 0.24;
+
+                    const tl = this.addRoundedBox(this.chassis, 0.46, 0.085, 0.12, lx, tlY, -spec.halfL + 0.04, this.taillightMat, true, 0.025);
+                    tl.rotation.y = -s * 0.16;
+                }
+            });
+
+            // Rear Diffuser & Strakes (Skip on pickup so step bumper stays clean)
+            if (!d.isPickup) {
+                this.addSculptedPart(this.chassis, spec.halfW * 1.48, 0.16, 0.16, 0, d.yBot + 0.09, -spec.halfL + 0.01, this.carbonMat, { segX: 4, segZ: 2 }, true);
+                [-0.40, -0.14, 0.14, 0.40].forEach(dx => {
+                    this.addRoundedBox(this.chassis, 0.024, 0.14, 0.18, dx, d.yBot + 0.08, -spec.halfL - 0.01, this.carbonMat, true, 0.008);
+                });
+            }
+
+            // Windshield Wipers
+            [-0.26, 0.24].forEach(wx => {
+                const wiper = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.018, 0.022), this.carbonMat);
+                wiper.position.set(wx, d.yBeltF + 0.01, d.doorFrontZ + 0.08);
+                wiper.rotation.y = 0.14;
+                this.chassis.add(wiper);
+            });
+
+            // 2. Signature Real-Life Architecture & Badges per Vehicle (ALL welded to SoftBody!)
+            switch (spec.id) {
+                case 'apex_one': {
+                    // AMG ONE Formula Roof Snorkel Scoop + Shark Dorsal Fin + Front Fender Louvers + Central F1 Exhaust
+                    this.addSculptedPart(this.chassis, 0.28, 0.15, 0.62, 0, d.roofH + 0.05, -0.15, this.carbonMat, { crownX: 0.04, taperFront: 0.12, taperRear: 0.22, segX: 4, segZ: 4 }, true);
+                    this.addRoundedBox(this.chassis, 0.032, 0.18, 0.96, 0, d.yBeltR + 0.10, -1.12, this.bodyMat, true, 0.012);
+                    [-1, 1].forEach(side => {
+                        this.addRoundedBox(this.chassis, 0.12, 0.28, 0.86, side * (spec.halfW - 0.01), d.yBot + 0.26, d.doorRearZ - 0.16, this.carbonMat, true, 0.02);
+                        this.addRoundedBox(this.chassis, 0.13, 0.025, 0.28, side * (spec.halfW + 0.03), d.yBot + 0.22, spec.halfL - 0.26, this.carbonMat, true, 0.008);
+                        // Active front fender aero louvers
+                        for (let lv = 0; lv < 3; lv++) {
+                            this.addRoundedBox(this.chassis, 0.22, 0.018, 0.06, side * (spec.halfW - 0.28), d.yBeltF + 0.025, d.frontAxleZ + 0.18 - lv * 0.13, this.carbonMat, true, 0.005);
+                        }
+                    });
+                    this.addSculptedPart(this.chassis, spec.halfW * 1.28, d.frontBumperH * 0.54, 0.16, 0, d.yBot + d.frontBumperH * 0.42, spec.halfL + 0.01, this.carbonMat, { taperFront: 0.12, segX: 6, segZ: 2 }, true);
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.54, 0.034, 0.10, 0, tlY, -spec.halfL + 0.03, this.taillightMat, true, 0.01);
+                    // Signature Central Large Round F1 Exhaust + Twin Lower Tips
+                    const f1Pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.088, 0.088, 0.16, 16), this.chromeMat);
+                    f1Pipe.rotation.x = Math.PI / 2;
+                    f1Pipe.position.set(0, d.yBot + 0.30, -spec.halfL - 0.01);
+                    f1Pipe.userData.isBodywork = true;
+                    this.chassis.add(f1Pipe);
+                    break;
+                }
+                case 'g63_6x6': {
+                    // Authentic AMG G63 6x6 Panamericana Vertical-Slat Grille + Chrome Star Ring + Steel Skid Plate
+                    const grilleY = d.yBeltF - 0.24;
+                    this.addRoundedBox(this.chassis, 0.94, 0.34, 0.10, 0, grilleY, spec.halfL - 0.01, this.carbonMat, true, 0.02);
+                    for (let gx = -0.38; gx <= 0.38; gx += 0.095) {
+                        this.addRoundedBox(this.chassis, 0.020, 0.30, 0.11, gx, grilleY, spec.halfL + 0.005, this.chromeMat, true, 0.005);
+                    }
+                    const starRing = new THREE.Mesh(new THREE.TorusGeometry(0.11, 0.018, 10, 22), this.chromeMat);
+                    starRing.position.set(0, grilleY, spec.halfL + 0.065);
+                    starRing.userData.isBodywork = true;
+                    this.chassis.add(starRing);
+
+                    // Front Skid Plate & Chrome Bull Guard
+                    this.addRoundedBox(this.chassis, 1.15, 0.14, 0.24, 0, d.yBot - 0.02, spec.halfL + 0.02, this.alloyMat, true, 0.02);
+                    const bullBar = new THREE.Mesh(new THREE.TorusGeometry(0.42, 0.035, 10, 24, Math.PI), this.chromeMat);
+                    bullBar.scale.set(1.55, 0.85, 1.0);
+                    bullBar.position.set(0, d.yBot + 0.28, spec.halfL + 0.14);
+                    bullBar.userData.isBodywork = true;
+                    this.chassis.add(bullBar);
+
+                    // Carbon Roof Visor with Twin Integrated LED Off-Road Light Bars
+                    this.addRoundedBox(this.chassis, d.roofWidth * 0.96, 0.10, 0.24, 0, d.roofH + 0.05, d.roofMidZ + d.roofLen * 0.46, this.carbonMat, true, 0.02);
+                    [-0.44, 0.44].forEach(lx => {
+                        this.addRoundedBox(this.chassis, 0.62, 0.045, 0.12, lx, d.roofH + 0.055, d.roofMidZ + d.roofLen * 0.54, this.headlightMat, true, 0.01);
+                    });
+
+                    // Iconic G-Class Side Molding Strip, Wide Carbon Portal-Axle Overfenders, Running Boards, Side Exhausts & Roll Cage
+                    [-1, 1].forEach(side => {
+                        // Black protective side rubbing strip along beltline
+                        this.addRoundedBox(this.chassis, 0.04, 0.055, spec.halfL * 1.88, side * (spec.halfW + 0.005), d.yBeltF - 0.18, 0, this.carbonMat, true, 0.01);
+                        [1.72, -0.82, -2.05].forEach(az => {
+                            const flare = new THREE.Mesh(new THREE.TorusGeometry(d.wheelR + 0.065, 0.088, 10, 28, Math.PI * 0.96), this.carbonMat);
+                            flare.rotation.y = Math.PI / 2;
+                            flare.rotation.z = Math.PI * 0.02;
+                            flare.position.set(side * (spec.halfW + 0.045), d.wheelR, az);
+                            flare.userData.isBodywork = true;
+                            this.chassis.add(flare);
+                        });
+                        // Brushed Steel Running Boards
+                        this.addRoundedBox(this.chassis, 0.20, 0.055, 1.58, side * (spec.halfW + 0.06), d.yBot - 0.04, (d.doorFrontZ + d.doorRearZ) * 0.5, this.alloyMat, true, 0.015);
+                        // Twin Chrome Side-Exit AMG Exhausts
+                        [-0.10, 0.08].forEach(ez => {
+                            const sidePipe = new THREE.Mesh(new THREE.CylinderGeometry(0.044, 0.044, 0.26, 12), this.chromeMat);
+                            sidePipe.rotation.z = Math.PI / 2;
+                            sidePipe.position.set(side * (spec.halfW + 0.08), d.yBot - 0.05, d.doorRearZ + ez);
+                            sidePipe.userData.isBodywork = true;
+                            this.chassis.add(sidePipe);
+                        });
+                        // Stainless Bed Roll-Bar Uprights & Rear Diagonal Braces
+                        const post = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, 0.72, 12), this.chromeMat);
+                        post.position.set(side * (spec.halfW * 0.78), d.yBeltR + 0.20, d.doorRearZ - 0.16);
+                        post.userData.isBodywork = true;
+                        const brace = new THREE.Mesh(new THREE.CylinderGeometry(0.036, 0.036, 0.95, 10), this.chromeMat);
+                        brace.rotation.x = 0.75;
+                        brace.position.set(side * (spec.halfW * 0.78), d.yBeltR + 0.20, d.doorRearZ - 0.52);
+                        brace.userData.isBodywork = true;
+                        this.chassis.add(post, brace);
+                    });
+                    const topRoll = new THREE.Mesh(new THREE.CylinderGeometry(0.042, 0.042, spec.halfW * 1.60, 12), this.chromeMat);
+                    topRoll.rotation.z = Math.PI / 2;
+                    topRoll.position.set(0, d.yBeltR + 0.55, d.doorRearZ - 0.16);
+                    topRoll.userData.isBodywork = true;
+                    this.chassis.add(topRoll);
+                    break;
+                }
+                case 'supra_mk5': {
+                    // GR Supra A90 F1 Nose Cone, Triple Air Intakes, Muscular Rear Haunches & Central F1 Rain Light
+                    this.addRoundedBox(this.chassis, 0.52, d.frontBumperH * 0.46, 0.14, 0, d.yBot + d.frontBumperH * 0.34, spec.halfL + 0.02, this.carbonMat, true, 0.03);
+                    this.addRoundedBox(this.chassis, 0.16, 0.065, 0.06, 0, d.yBot + 0.16, -spec.halfL - 0.01, this.taillightMat, true, 0.01);
+                    [-1, 1].forEach(side => {
+                        this.addRoundedBox(this.chassis, 0.38, d.frontBumperH * 0.42, 0.14, side * spec.halfW * 0.58, d.yBot + d.frontBumperH * 0.34, spec.halfL - 0.02, this.carbonMat, true, 0.03);
+                        this.addSculptedPart(this.chassis, 0.16, 0.22, 0.76, side * (spec.halfW + 0.01), d.yBeltR - 0.08, d.rearAxleZ + 0.12, this.bodyMat, { crownX: 0.048, crownZ: 0.03, segX: 4, segZ: 6 }, true);
+                        this.addRoundedBox(this.chassis, 0.06, 0.26, 0.18, side * (spec.halfW + 0.01), d.yBot + 0.34, d.doorRearZ + 0.04, this.carbonMat, true, 0.015);
+                    });
+                    break;
+                }
+                case 'rsq8': {
+                    // Audi RS Q8 Octagonal Singleframe Grille + Four Rings + Full OLED Light Bar + Huge Oval RS Exhausts
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.02, d.frontBumperH * 0.66, 0.12, 0, d.yBot + d.frontBumperH * 0.48, spec.halfL + 0.02, this.carbonMat, true, 0.06);
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.08, d.frontBumperH * 0.70, 0.09, 0, d.yBot + d.frontBumperH * 0.48, spec.halfL + 0.01, this.alloyMat, true, 0.07);
+                    [-0.12, -0.04, 0.04, 0.12].forEach(rx => {
+                        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.045, 0.008, 6, 16), this.chromeMat);
+                        ring.position.set(rx, d.yBot + d.frontBumperH * 0.66, spec.halfL + 0.09);
+                        ring.userData.isBodywork = true;
+                        this.chassis.add(ring);
+                    });
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.56, 0.038, 0.10, 0, tlY, -spec.halfL + 0.03, this.taillightMat, true, 0.01);
+                    [-d.roofWidth * 0.42, d.roofWidth * 0.42].forEach(rx => {
+                        this.addRoundedBox(this.chassis, 0.04, 0.055, d.roofLen * 0.84, rx, d.roofH + 0.06, d.roofMidZ, this.carbonMat, true, 0.015);
+                    });
+                    break;
+                }
+                case 'chiron_ss': {
+                    // Bugatti Chiron SS Horseshoe Grille + Chrome C-Line Arch + Center Dorsal Spine + Full Laser Rear Lightbar
+                    const horseShoe = new THREE.Mesh(new THREE.CylinderGeometry(0.24, 0.22, 0.14, 24), this.carbonMat);
+                    horseShoe.rotation.x = Math.PI / 2;
+                    horseShoe.scale.set(0.88, 1.0, 1.38);
+                    horseShoe.position.set(0, d.yBot + d.frontBumperH * 0.46, spec.halfL + 0.03);
+                    horseShoe.userData.isBodywork = true;
+                    const horseRim = new THREE.Mesh(new THREE.TorusGeometry(0.23, 0.022, 10, 28), this.chromeMat);
+                    horseRim.scale.set(0.88, 1.38, 1.0);
+                    horseRim.position.set(0, d.yBot + d.frontBumperH * 0.46, spec.halfL + 0.095);
+                    horseRim.userData.isBodywork = true;
+                    this.chassis.add(horseShoe, horseRim);
+
+                    // Center Bugatti Spine Fin along Roof
+                    this.addRoundedBox(this.chassis, 0.026, 0.045, d.roofLen * 0.95, 0, d.roofH + 0.055, d.roofMidZ, this.chromeMat, true, 0.01);
+
+                    [-1, 1].forEach(side => {
+                        const cArch = new THREE.Mesh(new THREE.TorusGeometry((d.roofH - d.yBot) * 0.54, 0.046, 10, 28, Math.PI), this.chromeMat);
+                        cArch.rotation.y = side * (Math.PI / 2);
+                        cArch.position.set(side * (spec.halfW - 0.015), (d.roofH + d.yBot) * 0.5, (d.doorFrontZ + d.doorRearZ) * 0.5 - 0.10);
+                        cArch.userData.isBodywork = true;
+                        this.chassis.add(cArch);
+                    });
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.62, 0.036, 0.10, 0, tlY, -spec.halfL + 0.03, this.taillightMat, true, 0.01);
+                    break;
+                }
+                case 'bmw_5': {
+                    // BMW Iconic Twin Kidney Grilles with Vertical Slats
+                    [-0.22, 0.22].forEach(kx => {
+                        this.addRoundedBox(this.chassis, 0.36, 0.26, 0.09, kx, d.yBot + d.frontBumperH * 0.56, spec.halfL + 0.01, this.chromeMat, true, 0.045);
+                        this.addRoundedBox(this.chassis, 0.32, 0.22, 0.105, kx, d.yBot + d.frontBumperH * 0.56, spec.halfL + 0.02, this.carbonMat, true, 0.035);
+                    });
+                    break;
+                }
+                case 'audi_a3': {
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.04, d.frontBumperH * 0.58, 0.12, 0, d.yBot + d.frontBumperH * 0.46, spec.halfL + 0.02, this.carbonMat, true, 0.05);
+                    [-0.10, -0.033, 0.033, 0.10].forEach(rx => {
+                        const ring = new THREE.Mesh(new THREE.TorusGeometry(0.036, 0.007, 6, 14), this.chromeMat);
+                        ring.position.set(rx, d.yBot + d.frontBumperH * 0.62, spec.halfL + 0.085);
+                        ring.userData.isBodywork = true;
+                        this.chassis.add(ring);
+                    });
+                    break;
+                }
+                case 'yaris_grs': {
+                    // GR Yaris Massive Square Rally Front Grille + Rear Roof Spoiler
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.38, d.frontBumperH * 0.64, 0.13, 0, d.yBot + d.frontBumperH * 0.38, spec.halfL + 0.02, this.carbonMat, true, 0.03);
+                    this.addRoundedBox(this.chassis, d.roofWidth * 0.96, 0.05, 0.24, 0, d.roofH + 0.03, d.roofRearZ - 0.08, this.carbonMat, true, 0.015);
+                    break;
+                }
+                case 'rav4': {
+                    // Toyota RAV4 Trapezoidal Dual Grille + Angular Black Wheel-Arch Cladding + Roof Rails
+                    this.addSculptedPart(this.chassis, spec.halfW * 1.12, d.frontBumperH * 0.56, 0.14, 0, d.yBot + d.frontBumperH * 0.48, spec.halfL + 0.02, this.carbonMat, { taperFront: 0.08, segX: 6, segZ: 2 }, true);
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.18, 0.10, 0.16, 0, d.yBot + 0.08, spec.halfL + 0.02, this.alloyMat, true, 0.02);
+                    [-d.roofWidth * 0.42, d.roofWidth * 0.42].forEach(rx => {
+                        this.addRoundedBox(this.chassis, 0.04, 0.055, d.roofLen * 0.84, rx, d.roofH + 0.06, d.roofMidZ, this.carbonMat, true, 0.015);
+                    });
+                    [-1, 1].forEach(side => {
+                        [d.frontAxleZ, d.rearAxleZ].forEach(az => {
+                            const flare = new THREE.Mesh(new THREE.TorusGeometry(d.wheelR + 0.068, 0.034, 8, 24, Math.PI * 0.94), this.carbonMat);
+                            flare.rotation.y = Math.PI / 2;
+                            flare.rotation.z = Math.PI * 0.03;
+                            flare.position.set(side * spec.halfW, d.wheelR, az);
+                            flare.userData.isBodywork = true;
+                            this.chassis.add(flare);
+                        });
+                    });
+                    break;
+                }
+                case 'merc_glc': {
+                    // Mercedes GLC Diamond Grille + Horizontal Chrome Bar + Central Star + Chrome Roof Rails
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.06, d.frontBumperH * 0.52, 0.12, 0, d.yBot + d.frontBumperH * 0.52, spec.halfL + 0.02, this.carbonMat, true, 0.05);
+                    this.addRoundedBox(this.chassis, spec.halfW * 0.98, 0.045, 0.13, 0, d.yBot + d.frontBumperH * 0.52, spec.halfL + 0.03, this.chromeMat, true, 0.01);
+                    const star = new THREE.Mesh(new THREE.TorusGeometry(0.095, 0.016, 8, 20), this.chromeMat);
+                    star.position.set(0, d.yBot + d.frontBumperH * 0.52, spec.halfL + 0.095);
+                    star.userData.isBodywork = true;
+                    this.chassis.add(star);
+                    [-d.roofWidth * 0.42, d.roofWidth * 0.42].forEach(rx => {
+                        this.addRoundedBox(this.chassis, 0.04, 0.055, d.roofLen * 0.84, rx, d.roofH + 0.06, d.roofMidZ, this.chromeMat, true, 0.015);
+                    });
+                    break;
+                }
+                case 'range_rover': {
+                    // Range Rover Minimalist Horizontal Grille Bar + Vertical Door Gills + Gloss-Black Rear Trim Bar
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.18, 0.22, 0.10, 0, hlY, spec.halfL + 0.02, this.alloyMat, true, 0.03);
+                    this.addRoundedBox(this.chassis, spec.halfW * 1.54, 0.12, 0.09, 0, tlY + 0.14, -spec.halfL + 0.03, this.carbonMat, true, 0.015);
+                    [-1, 1].forEach(side => {
+                        this.addRoundedBox(this.chassis, 0.03, 0.44, 0.09, side * (spec.halfW + 0.004), d.yBeltF - 0.28, d.doorFrontZ - 0.12, this.alloyMat, true, 0.01);
+                    });
+                    break;
+                }
+            }
+
+            // Dual/Quad Exhaust Tips (Skip on G63 since it has authentic side-exit AMG exhausts!)
+            if (!d.isPickup) {
+                [-spec.halfW * 0.48, spec.halfW * 0.48].forEach(ex => {
+                    const pipeR = spec.id === 'rsq8' ? 0.082 : 0.054;
+                    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(pipeR, pipeR, 0.14, 14), this.chromeMat);
+                    pipe.rotation.x = Math.PI / 2;
+                    if (spec.id === 'rsq8') pipe.scale.set(1.4, 1.0, 0.9);
+                    pipe.position.set(ex, d.yBot + 0.10, -spec.halfL - 0.01);
+                    pipe.userData.isBodywork = true;
+                    this.chassis.add(pipe);
+                });
+            }
+
+            // Roof Shark-Fin Antenna on Non-Pickups
+            if (!d.isPickup && spec.id !== 'apex_one' && spec.id !== 'chiron_ss') {
+                const fin = new THREE.Mesh(new THREE.ConeGeometry(0.052, 0.15, 4), this.bodyMat);
+                fin.rotation.x = -0.45;
+                fin.position.set(0, d.roofH + 0.07, d.roofRearZ + 0.24);
+                fin.userData.isBodywork = true;
+                this.chassis.add(fin);
+            }
+        }
+<!-- ... existing code ... -->
+        updateVisuals(dt, forwardSpeed, steerAngle, rpm, maxRpm, boostBar, pitch = 0, roll = 0, isBraking = false) {
+            this.chassis.rotation.x = pitch;
+            this.chassis.rotation.z = roll;
+            this.taillightMat.emissiveIntensity = isBraking ? 4.2 : (GameState.headlightsOn ? 1.65 : 0.45);
+
+            const mh = this.softBody.mechHealth;
+<!-- ... existing code ... -->
+    // =========================================================================
+    // 9. DYNAMIC PARKING LOT / GARAGE CAR LOADER & TRAFFIC / HUMANOID PEDESTRIANS
+    // =========================================================================
+    const ParkingLotManager = {
+        POOL_SIZE: 28,
+        pool: [],
+        zones: [],
+
+        init() {
+            for (let i = 0; i < this.POOL_SIZE; i++) {
+                const initModel = pickWeightedTrafficModel((i * 0.3819) % 1);
+                const carObj = new CustomCar(initModel, false);
+                carObj.root.visible = false;
+                this.pool.push({
+                    carObj,
+                    modelId: initModel,
+                    assignedZone: null,
+                    x: 0, y: 0, z: 0, yaw: 0,
+                    active: false
+                });
+            }
+            this.zones = parkingZonesMeta.map(meta => ({
+                ...meta,
+                loaded: false,
+                assignedItems: []
+            }));
+        },
+
+        populateZone(zone) {
+            // Shuffle slots so random bays are filled each visit!
+            const shuffled = zone.slots.slice().sort(() => Math.random() - 0.5);
+            const desiredFill = Math.min(shuffled.length, Math.max(4, Math.floor(shuffled.length * (0.48 + Math.random() * 0.34))));
+            let placed = 0;
+
+            for (let i = 0; i < shuffled.length && placed < desiredFill; i++) {
+                const slot = shuffled[i];
+                // Grab a free pool slot (prefer unassigned, otherwise borrow from furthest zone)
+                let entry = this.pool.find(p => !p.active);
+                if (!entry) break;
+
+                const newModel = pickWeightedTrafficModel(Math.random());
+                const randCol = TRAFFIC_COLORS[Math.floor(Math.random() * TRAFFIC_COLORS.length)];
+                if (entry.modelId !== newModel) {
+                    entry.modelId = newModel;
+                    entry.carObj.buildVehicle(newModel);
+                }
+                entry.carObj.bodyMat.color.set(randCol);
+                const backedIn = Math.random() < 0.45 ? Math.PI : 0;
+                entry.x = slot.x;
+                entry.y = slot.y;
+                entry.z = slot.z;
+                entry.yaw = slot.yaw + backedIn;
+                entry.active = true;
+                entry.assignedZone = zone;
+                entry.carObj.root.position.set(entry.x, entry.y, entry.z);
+                entry.carObj.root.rotation.set(0, entry.yaw, 0);
+                entry.carObj.root.visible = true;
+                zone.assignedItems.push(entry);
+                placed++;
+            }
+            zone.loaded = true;
+        },
+
+        unloadZone(zone) {
+            zone.assignedItems.forEach(entry => {
+                entry.active = false;
+                entry.assignedZone = null;
+                entry.carObj.root.visible = false;
+            });
+            zone.assignedItems = [];
+            zone.loaded = false;
+        },
+
+        update() {
+            const pPos = GameState.mode === 'walking' ? player.pos : Physics.pos;
+            for (let i = 0; i < this.zones.length; i++) {
+                const z = this.zones[i];
+                const d = Math.hypot(pPos.x - z.cx, pPos.z - z.cz);
+                if (z.loaded && d > 135) {
+                    this.unloadZone(z);
+                }
+            }
+            for (let i = 0; i < this.zones.length; i++) {
+                const z = this.zones[i];
+                const d = Math.hypot(pPos.x - z.cx, pPos.z - z.cz);
+                if (!z.loaded && d < 105) {
+                    this.populateZone(z);
+                }
+            }
+        }
+    };
+
+    const TrafficManager = {
+        MAX_ACTIVE_CARS: 24,
+        MAX_ACTIVE_PEDS: 32,
+        PROXY_CARS: 60,
+        PROXY_PEDS: 70,
+        carPool: [],
+        pedPool: [],
+        proxyCarSlots: [],
+        proxyPedSlots: [],
+        proxyCarInst: null,
+        proxyPedInst: null,
+        activeCarCount: 0,
+        activePedCount: 0,
+
+        randomRoadSpawn(minDistFromPlayer = 0, maxDistFromPlayer = 380) {
+            const pPos = GameState.mode === 'walking' ? player.pos : Physics.pos;
+            for (let attempt = 0; attempt < 28; attempt++) {
+                const isNS = Math.random() < 0.5;
+                const roadCoord = ROAD_COORDS[Math.floor(Math.random() * ROAD_COORDS.length)];
+                const dir = Math.random() < 0.5 ? 1 : -1;
+                const laneOffset = dir * 4.6;
+                const along = (Math.random() * 2 - 1) * 355;
+
+                const x = isNS ? (roadCoord + laneOffset) : along;
+                const z = isNS ? along : (roadCoord + laneOffset);
+                if (Math.hypot(x, z) < 30) continue;
+
+                const dPlayer = Math.hypot(x - pPos.x, z - pPos.z);
+                if (dPlayer < minDistFromPlayer || dPlayer > maxDistFromPlayer) continue;
+
+                const yaw = isNS ? (dir > 0 ? 0 : Math.PI) : (dir > 0 ? Math.PI / 2 : -Math.PI / 2);
+                return { x, z, yaw, isNS, dir, speed: 12 + Math.random() * 5 };
+            }
+            const angle = Math.random() * Math.PI * 2;
+            const r = Math.max(minDistFromPlayer + 5, Math.min(maxDistFromPlayer - 5, 85));
+            const rawX = Math.max(-350, Math.min(350, pPos.x + Math.cos(angle) * r));
+            const rawZ = Math.max(-350, Math.min(350, pPos.z + Math.sin(angle) * r));
+            let nearestRoad = ROAD_COORDS[0];
+            ROAD_COORDS.forEach(rc => {
+                if (Math.abs(rawX - rc) < Math.abs(rawX - nearestRoad)) nearestRoad = rc;
+            });
+            return { x: nearestRoad + 4.6, z: rawZ, yaw: 0, isNS: true, dir: 1, speed: 13 };
+        },
+
+        // Spawn strictly on city sidewalk corridors (coord ± 11.4m), NEVER on asphalt roads!
+        randomSidewalkSpawn(minDist = 0, maxDist = 360) {
+            const pPos = GameState.mode === 'walking' ? player.pos : Physics.pos;
+            const urbanRoads = [-240, -120, 0, 120, 240];
+            for (let attempt = 0; attempt < 30; attempt++) {
+                const roadCoord = urbanRoads[Math.floor(Math.random() * urbanRoads.length)];
+                const sideSign = Math.random() < 0.5 ? 1 : -1;
+                const sideOffset = sideSign * 11.4;
+                const isNS = Math.random() < 0.5;
+                // Keep between intersections (not in the middle of an asphalt junction)
+                const segBase = urbanRoads[Math.floor(Math.random() * (urbanRoads.length - 1))];
+                const along = segBase + 16 + Math.random() * 88;
+                const x = isNS ? (roadCoord + sideOffset) : along;
+                const z = isNS ? along : (roadCoord + sideOffset);
+                if (Math.hypot(x, z) < 34) continue;
+                const d = Math.hypot(x - pPos.x, z - pPos.z);
+                if (d >= minDist && d <= maxDist) {
+                    const dir = Math.random() < 0.5 ? 1 : -1;
+                    const yaw = isNS ? (dir > 0 ? 0 : Math.PI) : (dir > 0 ? Math.PI / 2 : -Math.PI / 2);
+                    return { x, z, yaw, isNS, dir, roadCoord, sideSign };
+                }
+            }
+            return { x: 11.4, z: 48, yaw: 0, isNS: true, dir: 1, roadCoord: 0, sideSign: 1 };
+        },
+
+        init() {
+            for (let i = 0; i < this.MAX_ACTIVE_CARS; i++) {
+                const modelId = pickWeightedTrafficModel((i * 0.6180339) % 1);
+                const v = new CustomCar(modelId, false);
+                const col = TRAFFIC_COLORS[i % TRAFFIC_COLORS.length];
+                v.bodyMat.color.set(col);
+                v.root.visible = false;
+                const sp = this.randomRoadSpawn(18, 140);
+                this.carPool.push({
+                    carObj: v,
+                    modelId,
+                    active: false,
+                    x: sp.x,
+                    y: 0,
+                    z: sp.z,
+                    yaw: sp.yaw,
+                    isNS: sp.isNS,
+                    dir: sp.dir,
+                    speed: sp.speed,
+                    maxSpeed: 13 + (i % 5) * 1.4
+                });
+            }
+
+            // Articulated Humanoid Pedestrians (Walking, Crosswalk Obeying, Hitbox & Falling/Recovery!)
+            for (let i = 0; i < this.MAX_ACTIVE_PEDS; i++) {
+                const rig = createHumanoidRig({
+                    jacketColor: PED_COLORS[i % PED_COLORS.length],
+                    pantsColor: HUMANOID_PANTS_COLORS[i % HUMANOID_PANTS_COLORS.length],
+                    skinColor: HUMANOID_SKIN_TONES[i % HUMANOID_SKIN_TONES.length],
+                    hairColor: HUMANOID_HAIR_COLORS[i % HUMANOID_HAIR_COLORS.length],
+                    castShadow: false
+                });
+                rig.root.visible = false;
+                scene.add(rig.root);
+                const sp = this.randomSidewalkSpawn(12, 135);
+                this.pedPool.push({
+                    rig,
+                    active: false,
+                    x: sp.x,
+                    y: 0.24,
+                    z: sp.z,
+                    yaw: sp.yaw,
+                    isNS: sp.isNS,
+                    dir: sp.dir,
+                    roadCoord: sp.roadCoord,
+                    sideSign: sp.sideSign,
+                    walkPhase: Math.random() * Math.PI * 2,
+                    state: 'walking', // 'walking' | 'falling' | 'down' | 'getting_up'
+                    vel: new THREE.Vector3(),
+                    fallTimer: 0,
+                    fallTilt: 0,
+                    fallDir: 1
+                });
+            }
+
+            const proxyCarGeo = new THREE.BoxGeometry(1.9, 1.25, 4.3);
+            const proxyCarMat = new THREE.MeshStandardMaterial({ color: '#94a3b8', roughness: 0.6 });
+            this.proxyCarInst = new THREE.InstancedMesh(proxyCarGeo, proxyCarMat, this.PROXY_CARS);
+            this.proxyCarInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            scene.add(this.proxyCarInst);
+
+            for (let i = 0; i < this.PROXY_CARS; i++) {
+                const sp = this.randomRoadSpawn(140, 360);
+                this.proxyCarSlots.push(sp);
+                this.proxyCarInst.setColorAt(i, new THREE.Color(TRAFFIC_COLORS[i % TRAFFIC_COLORS.length]));
+            }
+            if (this.proxyCarInst.instanceColor) this.proxyCarInst.instanceColor.needsUpdate = true;
+
+            const proxyPedGeo = new THREE.BoxGeometry(0.45, 1.65, 0.35);
+            const proxyPedMat = new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.75 });
+            this.proxyPedInst = new THREE.InstancedMesh(proxyPedGeo, proxyPedMat, this.PROXY_PEDS);
+            this.proxyPedInst.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+            scene.add(this.proxyPedInst);
+
+            for (let i = 0; i < this.PROXY_PEDS; i++) {
+                const sp = this.randomSidewalkSpawn(140, 350);
+                this.proxyPedSlots.push(sp);
+            }
+        },
+
+        hitPedestrian(ped, impactVel) {
+            if (ped.state === 'falling' || ped.state === 'down') return;
+            ped.state = 'falling';
+            ped.fallTimer = 0;
+            ped.fallTilt = 0;
+            ped.fallDir = Math.random() < 0.5 ? 1 : -1;
+            const speed = Math.max(4.5, Math.min(18, impactVel.length() * 0.78));
+            const dir = impactVel.length() > 0.2 ? impactVel.clone().normalize() : new THREE.Vector3(Math.sin(Physics.yaw), 0, Math.cos(Physics.yaw));
+            ped.vel.set(dir.x * speed, 2.8 + Math.min(3.5, speed * 0.22), dir.z * speed);
+            soundEngine.playCollision(0.55);
+        },
+
+        update(dt) {
+            const pPos = GameState.mode === 'walking' ? player.pos : Physics.pos;
+            const renderR = GameState.cpuRenderDistance;
+            const desiredCars = Math.min(this.MAX_ACTIVE_CARS, GameState.trafficDensity);
+            const desiredPeds = Math.min(this.MAX_ACTIVE_PEDS, Math.round(GameState.trafficDensity * 1.5));
+
+            let currentActiveCars = 0;
+            for (let i = 0; i < this.carPool.length; i++) {
+                const item = this.carPool[i];
+                if (!item.active) continue;
+                const d = Math.hypot(item.x - pPos.x, item.z - pPos.z);
+                if (d > renderR + 14 || currentActiveCars >= desiredCars) {
+                    item.active = false;
+                    item.carObj.root.visible = false;
+                } else {
+                    currentActiveCars++;
+                }
+            }
+
+            for (let i = 0; i < this.carPool.length && currentActiveCars < desiredCars; i++) {
+                const item = this.carPool[i];
+                if (item.active) continue;
+                const minSpawn = currentActiveCars < Math.ceil(desiredCars * 0.5) ? 26 : Math.max(48, renderR * 0.52);
+                const sp = this.randomRoadSpawn(minSpawn, Math.max(minSpawn + 18, renderR - 8));
+                item.x = sp.x;
+                item.y = 0;
+                item.z = sp.z;
+                item.yaw = sp.yaw;
+                item.isNS = sp.isNS;
+                item.dir = sp.dir;
+                item.speed = sp.speed;
+                item.active = true;
+                item.carObj.root.visible = true;
+                item.carObj.root.position.set(item.x, 0, item.z);
+                item.carObj.root.rotation.y = item.yaw;
+                currentActiveCars++;
+            }
+            this.activeCarCount = currentActiveCars;
+
+            for (let i = 0; i < this.carPool.length; i++) {
+                const item = this.carPool[i];
+                if (!item.active) continue;
+
+                let targetSpd = item.maxSpeed;
+
+                for (let tl = 0; tl < trafficLights.length; tl++) {
+                    const light = trafficLights[tl];
+                    if (light.state === 'GREEN') continue;
+                    const wantAxis = item.isNS ? 'NS' : 'EW';
+                    if (light.axis !== wantAxis) continue;
+                    const fwdX = Math.sin(item.yaw);
+                    const fwdZ = Math.cos(item.yaw);
+                    const toX = light.x - item.x;
+                    const toZ = light.z - item.z;
+                    const along = toX * fwdX + toZ * fwdZ;
+                    const lateral = Math.abs(toX * fwdZ - toZ * fwdX);
+                    if (along > 11 && along < 26 && lateral < 7.5) {
+                        targetSpd = 0;
+                        break;
+                    }
+                }
+
+                const fwdX = Math.sin(item.yaw);
+                const fwdZ = Math.cos(item.yaw);
+                const toPlayerX = Physics.pos.x - item.x;
+                const toPlayerZ = Physics.pos.z - item.z;
+                const pAlong = toPlayerX * fwdX + toPlayerZ * fwdZ;
+                const pLat = Math.abs(toPlayerX * fwdZ - toPlayerZ * fwdX);
+                if (pAlong > 0 && pAlong < 14 && pLat < 3.2 && Math.abs(Physics.pos.y - item.y) < 2.2) {
+                    targetSpd = 0;
+                }
+
+                for (let j = 0; j < this.carPool.length; j++) {
+                    if (i === j || !this.carPool[j].active) continue;
+                    const other = this.carPool[j];
+                    const dx = other.x - item.x;
+                    const dz = other.z - item.z;
+                    const dist = Math.hypot(dx, dz);
+                    if (dist < 4.4 && dist > 0.01) {
+                        const push = (4.4 - dist) * 0.5;
+                        item.x -= (dx / dist) * push;
+                        item.z -= (dz / dist) * push;
+                    }
+                    const along = dx * fwdX + dz * fwdZ;
+                    const lat = Math.abs(dx * fwdZ - dz * fwdX);
+                    if (along > 0 && along < 12.5 && lat < 2.8) {
+                        targetSpd = Math.min(targetSpd, other.speed * 0.7);
+                    }
+                }
+
+                const rDist = Math.hypot(item.x, item.z);
+                if (rDist < 27.5 && rDist > 12.0) {
+                    const tangentYaw = Math.atan2(-item.z, item.x);
+                    let diff = tangentYaw - item.yaw;
+                    while (diff > Math.PI) diff -= Math.PI * 2;
+                    while (diff < -Math.PI) diff += Math.PI * 2;
+                    item.yaw += diff * Math.min(1, dt * 4.5);
+                } else {
+                    const nearX = ROAD_COORDS.find(rc => Math.abs(item.x - rc) < 1.2);
+                    const nearZ = ROAD_COORDS.find(rc => Math.abs(item.z - rc) < 1.2);
+                    if (nearX !== undefined && nearZ !== undefined && !(nearX === 0 && nearZ === 0) && Math.random() < dt * 0.45) {
+                        const turnDir = Math.random() < 0.5 ? 1 : -1;
+                        item.yaw += turnDir * (Math.PI / 2);
+                        item.isNS = !item.isNS;
+                    }
+                }
+
+                const isBraking = targetSpd < item.speed - 1.5;
+                item.speed += (targetSpd - item.speed) * Math.min(1, dt * 4.5);
+                item.x += Math.sin(item.yaw) * item.speed * dt;
+                item.z += Math.cos(item.yaw) * item.speed * dt;
+
+                if (Math.abs(item.x) > 365 || Math.abs(item.z) > 365) {
+                    item.yaw += Math.PI;
+                    item.x = Math.max(-362, Math.min(362, item.x));
+                    item.z = Math.max(-362, Math.min(362, item.z));
+                }
+
+                const gh = WorldElevation.getGroundHeight(item.x, item.z, item.y).y;
+                item.y += (gh - item.y) * Math.min(1, dt * 14);
+
+                for (let cIdx = 0; cIdx < worldColliders.length; cIdx++) {
+                    const c = worldColliders[cIdx];
+                    if (item.y + 1.5 < c.minY || item.y > c.maxY) continue;
+                    const dx = item.x - c.x;
+                    const dz = item.z - c.z;
+                    const ox = (c.halfW + 1.4) - Math.abs(dx);
+                    const oz = (c.halfD + 1.4) - Math.abs(dz);
+                    if (ox > 0 && oz > 0) {
+                        if (ox < oz) item.x += (dx >= 0 ? ox : -ox);
+                        else item.z += (dz >= 0 ? oz : -oz);
+                    }
+                }
+
+                item.carObj.root.position.set(item.x, item.y, item.z);
+                item.carObj.root.rotation.y = item.yaw;
+                item.carObj.updateVisuals(dt, item.speed, 0, 2200 + item.speed * 140, 6800, 0.4, 0, 0, isBraking);
+            }
+
+            // ARTICULATED HUMANOID PEDESTRIANS (STRICT SIDEWALK & CROSSWALK AI — ZERO JAYWALKING!)
+            let currentActivePeds = 0;
+            for (let i = 0; i < this.pedPool.length; i++) {
+                const ped = this.pedPool[i];
+                if (!ped.active) continue;
+                const d = Math.hypot(ped.x - pPos.x, ped.z - pPos.z);
+                if (d > renderR + 10 || currentActivePeds >= desiredPeds) {
+                    ped.active = false;
+                    ped.rig.root.visible = false;
+                } else {
+                    currentActivePeds++;
+                }
+            }
+            for (let i = 0; i < this.pedPool.length && currentActivePeds < desiredPeds; i++) {
+                const ped = this.pedPool[i];
+                if (ped.active) continue;
+                const sp = this.randomSidewalkSpawn(18, Math.max(35, renderR - 10));
+                ped.x = sp.x;
+                ped.y = 0.24;
+                ped.z = sp.z;
+                ped.yaw = sp.yaw;
+                ped.isNS = sp.isNS;
+                ped.dir = sp.dir;
+                ped.roadCoord = sp.roadCoord;
+                ped.sideSign = sp.sideSign;
+                ped.state = 'walking';
+                ped.fallTilt = 0;
+                ped.rig.bodyTilt.rotation.set(0, 0, 0);
+                ped.rig.bodyTilt.position.set(0, 0, 0);
+                ped.active = true;
+                ped.rig.root.visible = true;
+                currentActivePeds++;
+            }
+            this.activePedCount = currentActivePeds;
+
+            for (let i = 0; i < this.pedPool.length; i++) {
+                const ped = this.pedPool[i];
+                if (!ped.active) continue;
+                const rig = ped.rig;
+
+                if (ped.state === 'falling') {
+                    ped.fallTimer += dt;
+                    ped.vel.y -= 15.5 * dt;
+                    ped.x += ped.vel.x * dt;
+                    ped.y += ped.vel.y * dt;
+                    ped.z += ped.vel.z * dt;
+                    ped.vel.x *= Math.exp(-2.2 * dt);
+                    ped.vel.z *= Math.exp(-2.2 * dt);
+
+                    ped.fallTilt = Math.min(Math.PI * 0.48, ped.fallTilt + dt * 5.8);
+                    rig.bodyTilt.rotation.x = ped.fallTilt;
+                    rig.bodyTilt.rotation.z = ped.fallDir * Math.min(0.4, ped.fallTilt * 0.35);
+                    // Flailing limbs during fall!
+                    rig.armL.rotation.x = -2.1 + Math.sin(ped.fallTimer * 18) * 0.45;
+                    rig.armR.rotation.x = -1.8 - Math.sin(ped.fallTimer * 18) * 0.45;
+                    rig.legL.rotation.x = 0.55 * Math.sin(ped.fallTimer * 14);
+                    rig.legR.rotation.x = -0.55 * Math.sin(ped.fallTimer * 14);
+
+                    const floorY = WorldElevation.getGroundHeight(ped.x, ped.z, ped.y).y + 0.14;
+                    if (ped.y <= floorY && ped.vel.y < 0) {
+                        ped.y = floorY;
+                        ped.vel.y = 0;
+                        if (Math.hypot(ped.vel.x, ped.vel.z) < 0.8 || ped.fallTimer > 1.3) {
+                            ped.state = 'down';
+                            ped.fallTimer = 0;
+                        }
+                    }
+                } else if (ped.state === 'down') {
+                    ped.fallTimer += dt;
+                    rig.bodyTilt.rotation.x = Math.PI * 0.48;
+                    rig.bodyTilt.position.y = 0.16;
+                    rig.armL.rotation.x = -0.8;
+                    rig.armR.rotation.x = -1.1;
+                    rig.legL.rotation.x = 0.12;
+                    rig.legR.rotation.x = -0.18;
+                    if (ped.fallTimer > 3.8) {
+                        ped.state = 'getting_up';
+                        ped.fallTimer = 0;
+                    }
+                } else if (ped.state === 'getting_up') {
+                    ped.fallTimer += dt;
+                    const t = Math.min(1, ped.fallTimer / 1.1);
+                    rig.bodyTilt.rotation.x = (1 - t) * (Math.PI * 0.48);
+                    rig.bodyTilt.rotation.z *= (1 - t);
+                    rig.bodyTilt.position.y = (1 - t) * 0.16;
+                    rig.armL.rotation.x *= (1 - t);
+                    rig.armR.rotation.x *= (1 - t);
+                    if (t >= 1) {
+                        ped.state = 'walking';
+                        rig.bodyTilt.rotation.set(0, 0, 0);
+                        rig.bodyTilt.position.set(0, 0, 0);
+                        // Snap back cleanly to nearest sidewalk line so they never linger on the road
+                        const nearestR = ROAD_COORDS.reduce((best, r) => Math.abs((ped.isNS ? ped.x : ped.z) - r) < Math.abs((ped.isNS ? ped.x : ped.z) - best) ? r : best, 0);
+                        ped.roadCoord = nearestR;
+                        ped.sideSign = ((ped.isNS ? ped.x : ped.z) >= nearestR) ? 1 : -1;
+                    }
+                } else {
+                    // Strict Sidewalk Walking AI (Turns at corners OR uses designated crosswalks — NO random jaywalking!)
+                    const walkSpeed = 1.48;
+                    const nextX = ped.x + Math.sin(ped.yaw) * walkSpeed * dt;
+                    const nextZ = ped.z + Math.cos(ped.yaw) * walkSpeed * dt;
+
+                    // Keep aligned to the sidewalk strip (coord + sideSign * 11.4m)
+                    const crossAxisVal = ped.isNS ? nextZ : nextX;
+                    const nearCrossRoad = ROAD_COORDS.find(rc => Math.abs(crossAxisVal - rc) < 12.2);
+
+                    if (nearCrossRoad !== undefined) {
+                        // Approaching a street corner! Turn 90 deg onto the perpendicular sidewalk to stay off asphalt!
+                        const cornerPos = nearCrossRoad + (crossAxisVal >= nearCrossRoad ? 11.4 : -11.4);
+                        if (ped.isNS) {
+                            ped.z = cornerPos;
+                            ped.isNS = false;
+                            ped.roadCoord = nearCrossRoad;
+                            ped.sideSign = crossAxisVal >= nearCrossRoad ? 1 : -1;
+                            ped.dir = ped.x >= ped.roadCoord ? 1 : -1;
+                            ped.yaw = ped.dir > 0 ? Math.PI / 2 : -Math.PI / 2;
+                        } else {
+                            ped.x = cornerPos;
+                            ped.isNS = true;
+                            ped.roadCoord = nearCrossRoad;
+                            ped.sideSign = crossAxisVal >= nearCrossRoad ? 1 : -1;
+                            ped.dir = ped.z >= ped.roadCoord ? 1 : -1;
+                            ped.yaw = ped.dir > 0 ? 0 : Math.PI;
+                        }
+                    } else if (Math.hypot(nextX, nextZ) < 31.5) {
+                        // Reverse smoothly at roundabout curb edge
+                        ped.dir = -ped.dir;
+                        ped.yaw += Math.PI;
+                    } else {
+                        ped.x = nextX;
+                        ped.z = nextZ;
+                        // Gently lock onto sidewalk centerline
+                        const targetLane = ped.roadCoord + ped.sideSign * 11.4;
+                        if (ped.isNS) ped.x += (targetLane - ped.x) * Math.min(1, dt * 5);
+                        else ped.z += (targetLane - ped.z) * Math.min(1, dt * 5);
+                    }
+
+                    if (Math.abs(ped.x) > 348 || Math.abs(ped.z) > 348) {
+                        ped.dir = -ped.dir;
+                        ped.yaw += Math.PI;
+                        ped.x = Math.max(-345, Math.min(345, ped.x));
+                        ped.z = Math.max(-345, Math.min(345, ped.z));
+                    }
+
+                    ped.y = WorldElevation.getGroundHeight(ped.x, ped.z, ped.y).y + 0.24;
+
+                    // Natural Humanoid Walking Animation
+                    ped.walkPhase += dt * 6.8;
+                    const sw = Math.sin(ped.walkPhase);
+                    rig.legL.rotation.x = sw * 0.56;
+                    rig.legR.rotation.x = -sw * 0.56;
+                    rig.armL.rotation.x = -sw * 0.45;
+                    rig.armR.rotation.x = sw * 0.45;
+                    rig.bodyTilt.position.y = Math.abs(Math.cos(ped.walkPhase)) * 0.032;
+                }
+
+                rig.root.position.set(ped.x, ped.y, ped.z);
+                rig.root.rotation.y = ped.yaw;
+            }
+
+            const dummy = new THREE.Object3D();
+            for (let i = 0; i < this.PROXY_CARS; i++) {
+                const pr = this.proxyCarSlots[i];
+                pr.x += Math.sin(pr.yaw) * pr.speed * dt;
+                pr.z += Math.cos(pr.yaw) * pr.speed * dt;
+                if (Math.abs(pr.x) > 360 || Math.abs(pr.z) > 360) {
+                    pr.yaw += Math.PI;
+                }
+                const d = Math.hypot(pr.x - pPos.x, pr.z - pPos.z);
+                if (d < renderR) {
+                    const re = this.randomRoadSpawn(renderR + 20, 360);
+                    Object.assign(pr, re);
+                }
+                dummy.position.set(pr.x, 0.65, pr.z);
+                dummy.rotation.set(0, pr.yaw, 0);
+                dummy.updateMatrix();
+                this.proxyCarInst.setMatrixAt(i, dummy.matrix);
+            }
+            this.proxyCarInst.instanceMatrix.needsUpdate = true;
+
+            for (let i = 0; i < this.PROXY_PEDS; i++) {
+                const pp = this.proxyPedSlots[i];
+                pp.x += Math.sin(pp.yaw) * 1.3 * dt;
+                pp.z += Math.cos(pp.yaw) * 1.3 * dt;
+                if (Math.abs(pp.x) > 345 || Math.abs(pp.z) > 345) pp.yaw += Math.PI;
+                const d = Math.hypot(pp.x - pPos.x, pp.z - pPos.z);
+                if (d < renderR) {
+                    const re = this.randomSidewalkSpawn(renderR + 15, 345);
+                    Object.assign(pp, re);
+                }
+                dummy.position.set(pp.x, 0.95, pp.z);
+                dummy.rotation.set(0, pp.yaw, 0);
+                dummy.updateMatrix();
+                this.proxyPedInst.setMatrixAt(i, dummy.matrix);
+            }
+            this.proxyPedInst.instanceMatrix.needsUpdate = true;
+
+            const badge = document.getElementById('hud-traffic-badge');
+            if (badge) badge.textContent = `CPUs: ${this.activeCarCount}/${desiredCars}`;
+            const statAct = document.getElementById('stat-active-cpus');
+            if (statAct) statAct.textContent = `${this.activeCarCount}/${desiredCars} Cars • ${this.activePedCount}/${desiredPeds} Peds`;
+            const statPrx = document.getElementById('stat-proxy-cpus');
+            if (statPrx) statPrx.textContent = `${this.PROXY_CARS} Cars • ${this.PROXY_PEDS} Peds`;
+        }
+    };
+<!-- ... existing code ... -->
+        const hp = (Tuning.horsepower || 500) * engineHealthFactor * radHealthFactor * misfireDip;
+        const nosMult = nosActive ? 1.42 : 1.0;
+        const driveForce = (hp * 6.8 * nosMult) * Math.min(2.6, activeRatio * 0.36);
+
+        // High-Performance Realistic ABS Braking (1.1G to 1.65G deceleration scaled properly to vehicle mass & grip!)
+        const effGripForBrake = Math.max(0.75, Tuning.tireGrip || 1.25);
+        const brakeDecel = ((Tuning.brakeForce || 110) / 100) * effGripForBrake * 12.8;
+
+        let accelLong = 0;
+        let isBrakingVisual = false;
+        if (Physics.gear === -1) {
+            accelLong -= Physics.brakeInput * (driveForce * 0.55) / spec.mass;
+            if (Physics.throttleInput > 0.1) {
+                accelLong += Physics.throttleInput * brakeDecel;
+                isBrakingVisual = true;
+            }
+        } else {
+            accelLong += Physics.throttleInput * driveForce / spec.mass;
+            if (vLong > 0.35) {
+                if (Physics.brakeInput > 0.05) {
+                    accelLong -= Physics.brakeInput * brakeDecel;
+                    isBrakingVisual = true;
+                }
+            } else if (Physics.brakeInput > 0.15 && Physics.throttleInput < 0.1) {
+                if (vLong > 0) vLong = 0;
+                Physics.gear = -1;
+                accelLong -= Physics.brakeInput * (driveForce * 0.55) / spec.mass;
+            }
+        }
+        if (handbrake) {
+            isBrakingVisual = true;
+            if (Math.abs(vLong) > 0.25) {
+                accelLong -= Math.sign(vLong) * (brakeDecel * 0.92);
+            } else {
+                vLong *= 0.7;
+            }
+        }
+
+        const aeroDamageDrag = 1 + ((100 - zh.front) * 0.0085 + (100 - zh.hood) * 0.005);
+        const dragAccel = (0.0042 * spec.aeroDrag * aeroDamageDrag * vLong * Math.abs(vLong)) + vLong * (0.12 + frontWobbleDmg * 0.18);
+        const prevVLong = vLong;
+        vLong += (accelLong - dragAccel) * dt;
+        // Clean stop-snap when braking from forward motion so car doesn't creep backwards unexpectedly
+        if (Physics.gear >= 1 && Physics.brakeInput > 0.1 && prevVLong > 0 && vLong < 0) {
+            vLong = 0;
+        }
+<!-- ... existing code ... -->
+        const newFwd = new THREE.Vector3(Math.sin(Physics.yaw), 0, Math.cos(Physics.yaw));
+        const newRight = new THREE.Vector3(Math.cos(Physics.yaw), 0, -Math.sin(Physics.yaw));
+        Physics.vel.copy(newFwd).multiplyScalar(vLong).addScaledVector(newRight, vLat);
+        Physics.pos.addScaledVector(Physics.vel, dt);
+
+        // 3D Elevation & Suspension Tracking (Hills, Flyovers, Speedbumps & Multi-Storey Parking Garages!)
+        const elev = WorldElevation.getSurfaceSample(Physics.pos.x, Physics.pos.z, Physics.pos.y);
+        const targetY = elev.y;
+        const dy = targetY - Physics.pos.y;
+        Physics.pos.y += dy * Math.min(1, dt * 18);
+        // Subtle gravity pull on hills/ramps
+        const slopeAlongFwd = elev.slopeX * newFwd.x + elev.slopeZ * newFwd.z;
+        const slopeAlongRight = elev.slopeX * newRight.x + elev.slopeZ * newRight.z;
+        vLong -= slopeAlongFwd * 6.5 * dt;
+
+        if (Math.abs(Physics.pos.x) > WORLD_HALF - 3) {
+            Physics.pos.x = Math.sign(Physics.pos.x) * (WORLD_HALF - 3);
+            Physics.vel.x *= -0.35;
+        }
+        if (Math.abs(Physics.pos.z) > WORLD_HALF - 3) {
+            Physics.pos.z = Math.sign(Physics.pos.z) * (WORLD_HALF - 3);
+            Physics.vel.z *= -0.35;
+        }
+
+        car.root.position.copy(Physics.pos);
+        car.root.rotation.y = Physics.yaw;
+
+        const hitboxPts = car.softBody.getWorldHitboxNodes();
+        let collided = false;
+        let maxImpactMag = 0;
+        let bestImpactWp = null;
+        let bestImpactDir = null;
+        let bestNpcHit = null;
+
+        // Resolve deepest single world-collider penetration per frame (respecting vertical height minY/maxY for flyovers & garages!)
+        let maxWorldPen = 0;
+        const worldPushDir = new THREE.Vector3();
+        let worldHitWp = null;
+
+        for (let h = 0; h < hitboxPts.length; h++) {
+            const wp = hitboxPts[h].worldPos;
+            for (let c = 0; c < worldColliders.length; c++) {
+                const box = worldColliders[c];
+                if (Physics.pos.y + 1.5 < box.minY || Physics.pos.y > box.maxY) continue;
+                const dx = wp.x - box.x;
+                const dz = wp.z - box.z;
+                const ox = box.halfW - Math.abs(dx);
+                const oz = box.halfD - Math.abs(dz);
+                if (ox > 0 && oz > 0) {
+                    const pen = Math.min(ox, oz);
+                    if (pen > maxWorldPen) {
+                        maxWorldPen = pen;
+                        worldHitWp = wp;
+                        if (ox < oz) worldPushDir.set(dx >= 0 ? 1 : -1, 0, 0);
+                        else worldPushDir.set(0, 0, dz >= 0 ? 1 : -1);
+                    }
+                }
+            }
+        }
+<!-- ... existing code ... -->
+        // Resolve NPC traffic & Parked Car collisions cleanly (single strongest contact per vehicle per frame)
+        const allOtherCars = TrafficManager.carPool.concat(ParkingLotManager.pool);
+        for (let t = 0; t < allOtherCars.length; t++) {
+            const npc = allOtherCars[t];
+            if (!npc.active) continue;
+            if (Math.abs((npc.y || 0) - Physics.pos.y) > 2.2) continue;
+            let deepestNpcPen = 0;
+            let npcHitWp = null;
+            const npcPush = new THREE.Vector3();
+
+            for (let h = 0; h < hitboxPts.length; h++) {
+                const wp = hitboxPts[h].worldPos;
+                const dx = wp.x - npc.x;
+                const dz = wp.z - npc.z;
+                const dist = Math.hypot(dx, dz);
+                if (dist < 1.95 && dist > 0.001) {
+                    const pen = 1.95 - dist;
+                    if (pen > deepestNpcPen) {
+                        deepestNpcPen = pen;
+                        npcHitWp = wp;
+                        npcPush.set(dx / dist, 0, dz / dist);
+                    }
+                }
+            }
+
+            if (deepestNpcPen > 0 && npcHitWp) {
+                Physics.pos.addScaledVector(npcPush, deepestNpcPen * 0.65);
+                npc.x -= npcPush.x * deepestNpcPen * 0.45;
+                npc.z -= npcPush.z * deepestNpcPen * 0.45;
+                if (npc.carObj) npc.carObj.root.position.set(npc.x, npc.y || 0, npc.z);
+                car.root.position.copy(Physics.pos);
+
+                const relVn = Physics.vel.dot(npcPush);
+                if (relVn < 0) {
+                    const imp = Math.abs(relVn) + (npc.speed || 0) * 0.45;
+                    Physics.vel.addScaledVector(npcPush, -relVn * 1.15);
+                    if (imp > maxImpactMag) {
+                        collided = true;
+                        maxImpactMag = imp;
+                        bestImpactWp = npcHitWp;
+                        bestImpactDir = npcPush.clone();
+                        bestNpcHit = npc;
+                    }
+                }
+            }
+        }
+
+        // Pedestrian Hitbox & Impact Launch / Falling Animation Trigger!
+        if (Math.abs(vLong) > 1.2) {
+            const carRad = Math.max(spec.halfW, spec.halfL * 0.62);
+            for (let p = 0; p < TrafficManager.pedPool.length; p++) {
+                const ped = TrafficManager.pedPool[p];
+                if (!ped.active || ped.state === 'falling' || ped.state === 'down') continue;
+                if (Math.abs(ped.y - Physics.pos.y) > 2.2) continue;
+                const d = Math.hypot(ped.x - Physics.pos.x, ped.z - Physics.pos.z);
+                if (d < carRad + 0.55) {
+                    TrafficManager.hitPedestrian(ped, Physics.vel);
+                }
+            }
+        }
+<!-- ... existing code ... -->
+        const bumpKick = elev.onBump ? Math.min(0.055, Math.abs(vLong) * 0.004) : 0;
+        const targetPitch = Math.max(-0.22, Math.min(0.22, -accelLong * 0.0022 - Math.atan(slopeAlongFwd) - bumpKick));
+        const targetRoll = Math.max(-0.20, Math.min(0.20, boundedYawRate * vLong * 0.0032 + Math.atan(slopeAlongRight)));
+        Physics.pitch += (targetPitch - Physics.pitch) * Math.min(1, dt * 11);
+        Physics.roll += (targetRoll - Physics.roll) * Math.min(1, dt * 11);
+
+        Physics.forwardSpeed = vLong;
+        Physics.speedMph = Math.abs(vLong) * 2.23694;
+        Physics.boostBar = Tuning.turbos ? Math.min(Tuning.maxBoost, (Physics.rpm / spec.maxRpm) * Tuning.maxBoost * (0.35 + 0.65 * Physics.throttleInput)) : 0;
+
+        car.updatePanels(dt);
+        car.updateVisuals(dt, vLong, Physics.steerAngle, Physics.rpm, spec.maxRpm, Physics.boostBar, Physics.pitch, Physics.roll, isBrakingVisual);
+        soundEngine.update(Physics.rpm, spec.maxRpm, Physics.throttleInput, Physics.speedMph, spec.id, Tuning);
+<!-- ... existing code ... -->
+            for (let i = 0; i < TrafficManager.carPool.length; i++) {
+                const item = TrafficManager.carPool[i];
+                if (!item.active) continue;
+                const d = Math.hypot(item.x - player.pos.x, item.z - player.pos.z);
+                if (d < cDist && Math.abs((item.y || 0) - player.pos.y) < 2.2) {
+                    cDist = d;
+                    closest = { type: 'traffic', item, label: CAR_CATALOG[item.modelId].name };
+                }
+            }
+            for (let i = 0; i < ParkingLotManager.pool.length; i++) {
+                const item = ParkingLotManager.pool[i];
+                if (!item.active) continue;
+                const d = Math.hypot(item.x - player.pos.x, item.z - player.pos.z);
+                if (d < cDist && Math.abs(item.y - player.pos.y) < 2.2) {
+                    cDist = d;
+                    closest = { type: 'parked', item, label: CAR_CATALOG[item.modelId].name };
+                }
+            }
+            GameState.nearbyVehicle = closest;
+<!-- ... existing code ... -->
+        // Draw city roads
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = ROAD_WIDTH * scale;
+        ROAD_COORDS.forEach(rc => {
+            const p1 = toLocal(rc, -365);
+            const p2 = toLocal(rc, 365);
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            const p3 = toLocal(-365, rc);
+            const p4 = toLocal(365, rc);
+            ctx.beginPath();
+            ctx.moveTo(p3.x, p3.y);
+            ctx.lineTo(p4.x, p4.y);
+            ctx.stroke();
+        });
+
+        // Draw curved suburban roads & Ring Highway on minimap
+        ctx.strokeStyle = '#334155';
+        for (let r = 0; r < curvedRoadPolylines.length; r++) {
+            const poly = curvedRoadPolylines[r];
+            ctx.lineWidth = Math.max(2, poly.width * scale);
+            ctx.beginPath();
+            for (let k = 0; k < poly.points.length; k++) {
+                const pt = toLocal(poly.points[k].x, poly.points[k].z);
+                if (k === 0) ctx.moveTo(pt.x, pt.y);
+                else ctx.lineTo(pt.x, pt.y);
+            }
+            ctx.stroke();
+        }
+
+        // Draw Parking Garages & Open-Air Car Parks on minimap
+        ctx.fillStyle = '#0284c7';
+        for (let z = 0; z < parkingZonesMeta.length; z++) {
+            const pt = toLocal(parkingZonesMeta[z].cx, parkingZonesMeta[z].cz);
+            ctx.fillRect(pt.x - 4, pt.y - 4, 8, 8);
+        }
+<!-- ... existing code ... -->
+        // Draw city avenues
+        ctx.strokeStyle = '#1e293b';
+        ctx.lineWidth = Math.max(4, ROAD_WIDTH * scale);
+        ROAD_COORDS.forEach(rc => {
+            const p1 = toScreen(rc, -365);
+            const p2 = toScreen(rc, 365);
+            ctx.beginPath();
+            ctx.moveTo(p1.x, p1.y);
+            ctx.lineTo(p2.x, p2.y);
+            ctx.stroke();
+
+            const p3 = toScreen(-365, rc);
+            const p4 = toScreen(365, rc);
+            ctx.beginPath();
+            ctx.moveTo(p3.x, p3.y);
+            ctx.lineTo(p4.x, p4.y);
+            ctx.stroke();
+        });
+
+        // Draw Ring Highway & Curved Suburban Roads on World Map
+        ctx.strokeStyle = '#334155';
+        for (let r = 0; r < curvedRoadPolylines.length; r++) {
+            const poly = curvedRoadPolylines[r];
+            ctx.lineWidth = Math.max(2.5, poly.width * scale);
+            ctx.beginPath();
+            for (let k = 0; k < poly.points.length; k++) {
+                const pt = toScreen(poly.points[k].x, poly.points[k].z);
+                if (k === 0) ctx.moveTo(pt.x, pt.y);
+                else ctx.lineTo(pt.x, pt.y);
+            }
+            ctx.stroke();
+        }
+<!-- ... existing code ... -->
+            if (near && (near.type === 'traffic' || near.type === 'parked')) {
+                const npc = near.item;
+                const stolenSpec = CAR_CATALOG[npc.modelId];
+                const stolenColor = '#' + npc.carObj.bodyMat.color.getHexString();
+
+                // Move player car to the traffic/parked car's exact coordinates and switch to its model
+                Physics.pos.set(npc.x, npc.y || 0, npc.z);
+                Physics.yaw = npc.yaw;
+                Physics.vel.set(0, 0, 0);
+                Physics.steerAngle = 0;
+                Physics.rpm = 950;
+                Physics.gear = 1;
+
+                Object.assign(Tuning, { carId: npc.modelId }, stolenSpec.defaults, { paintColor: stolenColor });
+                car.buildVehicle(npc.modelId);
+                car.root.position.copy(Physics.pos);
+                car.root.rotation.y = Physics.yaw;
+
+                if (near.type === 'traffic') {
+                    const re = TrafficManager.randomRoadSpawn(80, GameState.cpuRenderDistance);
+                    npc.x = re.x;
+                    npc.z = re.z;
+                    npc.yaw = re.yaw;
+                    npc.isNS = re.isNS;
+                    npc.dir = re.dir;
+                } else {
+                    npc.active = false;
+                    npc.carObj.root.visible = false;
+                }
+
+                syncTuningUI();
+                renderGarageGrid();
+            } else if (!near && distToOwnCar > 6.5) {
+<!-- ... existing code ... -->
+        ControlSettings.steerSpeed = 1.45;
+        ControlSettings.steerReturnSpeed = 2.25;
+        ControlSettings.throttleDelay = 0.30;
+        ControlSettings.brakeDelay = 0.10;
+        ControlSettings.binds = { ...DEFAULT_KEYBINDS };
+        document.getElementById('ctrl-steer-speed').value = 1.45;
+        document.getElementById('val-steer-speed').textContent = '1.45 rad/s';
+        document.getElementById('ctrl-steer-return').value = 2.25;
+        document.getElementById('val-steer-return').textContent = '2.25 rad/s';
+        document.getElementById('ctrl-throttle-delay').value = 0.30;
+        document.getElementById('val-throttle-delay').textContent = '0.30 s';
+        document.getElementById('ctrl-brake-delay').value = 0.10;
+        document.getElementById('val-brake-delay').textContent = '0.10 s';
+        renderKeybindList();
+<!-- ... existing code ... -->
+    // Initialize World, Pre-built Traffic Pool, Parking Lots & UI
+    buildOpenWorld();
+    ParticleFX.init();
+    ParkingLotManager.init();
+    TrafficManager.init();
+    renderPOIList();
+    renderGarageGrid();
+    renderKeybindList();
+    syncTuningUI();
+    updateRepairHUD(car.softBody);
+    ensureCanvasSize();
+
+    let lastTime = performance.now();
+    let loopStarted = false;
+    function animate(now = performance.now()) {
+        requestAnimationFrame(animate);
+        const dt = Math.min(0.05, Math.max(0.001, (now - lastTime) / 1000));
+        lastTime = now;
+
+        try {
+            ensureCanvasSize();
+            updateEnvironment(dt);
+            if (GameState.mode === 'walking') {
+                player.update(dt);
+            }
+            updatePhysics(dt);
+            ParkingLotManager.update();
+            TrafficManager.update(dt);
+            ParticleFX.update(dt);
+            updateCamera(dt);
+            drawMinimap();
+
+            if (!webglContextLost) {
+                renderer.render(scene, camera);
+            }
+        } catch (err) {
+            console.error('Frame update error:', err);
+        }
+    }
+
+    function startAppLoop() {
+        if (loopStarted) return;
+        loopStarted = true;
+        ensureCanvasSize();
+        animate();
+    }
+
+    window.addEventListener('load', startAppLoop);
+    if (document.readyState === 'interactive' || document.readyState === 'complete') {
+        startAppLoop();
+    }
+    </script>
+</body>
+</html>
